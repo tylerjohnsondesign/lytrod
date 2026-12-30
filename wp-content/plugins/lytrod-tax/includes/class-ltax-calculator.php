@@ -77,7 +77,20 @@ class LTAX_Calculator {
 			}
 		}
 
-		self::$order_address = $address;
+		self::$order_address = self::is_too_old( $order ) ? array_fill_keys( array_keys( $address ), '' ) : $address;
+	}
+
+	/**
+	 * Whether an order predates the tax. Those keep the total the customer was quoted, even
+	 * if someone recalculates them. A subscription's age does not matter, only its renewals'.
+	 *
+	 * @param WC_Abstract_Order $order Order.
+	 * @return bool
+	 */
+	public static function is_too_old( $order ) {
+		$created = $order->get_date_created();
+
+		return $created && ! wcs_is_subscription( $order ) && $created->date( 'Y-m-d' ) < LTAX_Settings::start_date();
 	}
 
 	public static function forget_order() {
@@ -107,9 +120,19 @@ class LTAX_Calculator {
 			$order->delete_meta_data( $key );
 		}
 
-		$address = self::address_of( $order );
+		if ( self::is_too_old( $order ) || $order->get_total() <= 0 ) {
+			return;
+		}
 
-		if ( 0 !== strpos( LTAX_Rules::classify( $address ), 'california' ) ) {
+		$address = self::address_of( $order );
+		$where   = LTAX_Rules::classify( $address );
+
+		if ( 'unknown' === $where ) {
+			$order->update_meta_data( '_ltax_flag', 'no_address' );
+			return;
+		}
+
+		if ( 'elsewhere' === $where ) {
 			return;
 		}
 
