@@ -48,8 +48,9 @@ class LTAX_Calculator {
 		$address = self::$order_address;
 
 		if ( null === $address ) {
-			// A free registration owes nothing, whatever the customer's profile says.
-			if ( ! WC()->customer || ! LTAX_Checkout::takes_money() ) {
+			// A free registration owes nothing, whatever the customer's profile says. A renewal
+			// order from before the tax keeps the total it was sent with.
+			if ( ! WC()->customer || ! LTAX_Checkout::takes_money() || LTAX_Checkout::pays_old_order() ) {
 				return array();
 			}
 

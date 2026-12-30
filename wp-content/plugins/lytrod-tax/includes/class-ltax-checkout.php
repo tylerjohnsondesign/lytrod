@@ -59,6 +59,23 @@ class LTAX_Checkout {
 	}
 
 	/**
+	 * Whether the cart is paying a renewal order created before the tax began.
+	 *
+	 * @return bool
+	 */
+	public static function pays_old_order() {
+		foreach ( WC()->cart->get_cart() as $item ) {
+			$order = ! empty( $item['subscription_renewal']['renewal_order_id'] ) ? wc_get_order( $item['subscription_renewal']['renewal_order_id'] ) : null;
+
+			if ( $order && LTAX_Calculator::is_too_old( $order ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Whether a cart item is a free first year: a trial with no sign-up fee.
 	 *
 	 * Switches, renewals and resubscribes are always paid, even on a product that has a trial.
