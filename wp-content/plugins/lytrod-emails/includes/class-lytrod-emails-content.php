@@ -563,9 +563,26 @@ class Lytrod_Emails_Content {
      * - Expired: raw `_custom_expiration_date`, likewise unconverted.
      * - Pending cancellation: `_schedule_end`.
      *
-     * `calculated_end_date` is never consulted — it is written as expiry PLUS ONE DAY by
-     * design — and neither is `_schedule_end` outside the pending-cancel branch, where it
-     * is the string '0' on 256 of 283 subscriptions.
+     * `calculated_end_date` is never consulted — the renewal path writes it as expiry plus
+     * one day while `LAR_Switch_Pricing::apply_switch_dates()` writes it equal to the expiry,
+     * so it is not a dependable source — and neither is `_schedule_end` outside the
+     * pending-cancel branch, where it is the string '0' on 256 of 283 subscriptions.
+     *
+     * Mirroring the status is not sufficient on its own, however. A renewal receipt renders
+     * inside the window where WooCommerce Subscriptions has put the subscription ON HOLD to
+     * collect the payment: it goes active → on-hold when the payment falls due, and only
+     * returns to active after the renewal order's status transition has already sent the
+     * email. Order #30285 shows the whole sequence a second at a time, in note insertion
+     * order: on-hold 09:26:02, licence extended 09:26:06, receipt sent 09:26:07, back to
+     * active 09:26:07. So the status is 'on-hold' at render and the branch above reads
+     * `trial_end`, the end of the customer's original free year, which never moves however
+     * many times the licence is renewed. That printed an expiry a year early on all ten
+     * renewal receipts ever sent.
+     *
+     * A licence expiry only ever moves forward, so resolve BOTH candidates and return
+     * whichever is later, rather than letting the status decide which one is consulted at
+     * all. A genuinely lapsed subscription keeps the raw answer regardless: `next_payment`
+     * is in the past on 63 of the 65 on-hold subscriptions.
      *
      * @param WC_Subscription|null $subscription Subscription.
      * @return array{timestamp: int, date: string}
@@ -580,6 +597,32 @@ class Lytrod_Emails_Content {
             return $none;
         }
 
+        $raw       = self::raw_expiry( $subscription );
+        $scheduled = self::scheduled_expiry( $subscription );
+
+        // Only 'on-hold' is ambiguous, and only because a renewal passes through it. An
+        // expired or pending-cancel subscription is settled: its stored date is the answer
+        // even when a stale next_payment sits in the future, which it does on 6 of the 22
+        // expired subscriptions (29239, 29293, 29335, 29337, 29341, 29473). Comparing those
+        // would report a finished licence as running into 2027.
+        if ( 'on-hold' === $subscription->get_status() && $raw['timestamp'] && $scheduled['timestamp'] ) {
+            return $scheduled['timestamp'] > $raw['timestamp'] ? $scheduled : $raw;
+        }
+
+        if ( $raw['timestamp'] ) {
+            return $raw;
+        }
+
+        return $scheduled['timestamp'] ? $scheduled : $none;
+    }
+
+    /**
+     * The stored date My Account reads for a non-active subscription, left unshifted.
+     *
+     * @param WC_Subscription $subscription Subscription.
+     * @return array{timestamp: int, date: string}
+     */
+    private static function raw_expiry( $subscription ): array {
         $status = $subscription->get_status();
 
         // Statuses where My Account reads a raw stored date and does not shift it.
@@ -613,7 +656,19 @@ class Lytrod_Emails_Content {
             }
         }
 
-        // Active and everything else: next_payment, then trial_end, in site time.
+        return array(
+            'timestamp' => 0,
+            'date'      => '',
+        );
+    }
+
+    /**
+     * The scheduled expiry: next_payment, then trial_end, in site time.
+     *
+     * @param WC_Subscription $subscription Subscription.
+     * @return array{timestamp: int, date: string}
+     */
+    private static function scheduled_expiry( $subscription ): array {
         foreach ( array( 'next_payment', 'trial_end' ) as $date_type ) {
             $gmt = (int) $subscription->get_time( $date_type, 'gmt' );
 
@@ -627,7 +682,10 @@ class Lytrod_Emails_Content {
             }
         }
 
-        return $none;
+        return array(
+            'timestamp' => 0,
+            'date'      => '',
+        );
     }
 
     /**

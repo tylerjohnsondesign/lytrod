@@ -421,46 +421,21 @@
          </div>
          <div class="container-fluid container-two">
             <div class="row">
-               <div class="col-lg-4 col-xl-4">
+               <div class="col-lg-6 col-xl-6 mx-auto">
                   <div class="table-responsive">
                      <table class="table">
                         <thead>
-                           <tr>
-                              <th>Preset</th>
-                           </tr>
+                         
                         </thead>
-                        <tbody id = "outputPreset_IP_12X18">
+                        <!-- //outputPreset_IP_12X18 -->
+                        <tbody id = "output_BC_85x11">
                           
                         </tbody>
                      </table>
                   </div>
                </div>
-               <div class="col-lg-4 col-xl-4">
-                  <div class="table-responsive">
-                     <table class="table">
-                        <thead>
-                           <tr>
-                              <th>Manuset</th>
-                           </tr>
-                        </thead>
-                        <tbody id = "outputManuset_IP_12x18">
-                        </tbody>
-                     </table>
-                  </div>
-               </div>
-               <div class="col-lg-4 col-xl-4">
-                  <div class="table-responsive">
-                     <table class="table">
-                        <thead>
-                           <tr>
-                              <th>Flex mode</th>
-                           </tr>
-                        </thead>
-                        <tbody id = "outputFlexMode_IP_12x18">
-                        </tbody>
-                     </table>
-                  </div>
-               </div>
+              
+              
             </div>
          </div>
       </div>
@@ -520,46 +495,21 @@
          </div>
          <div class="container-fluid container-two">
             <div class="row">
-               <div class="col-lg-4 col-xl-4">
+               <div class="col-lg-6 col-xl-6 mx-auto">
                   <div class="table-responsive">
                      <table class="table">
                         <thead>
-                           <tr>
+                           <!-- <tr>
                               <th>Preset</th>
-                           </tr>
+                           </tr> -->
                         </thead>
-                        <tbody id = "outputPreset_IAP_SRA3">
+                        <tbody id = "output_BC_85x14">
                           
                         </tbody>
                      </table>
                   </div>
                </div>
-               <div class="col-lg-4 col-xl-4">
-                  <div class="table-responsive">
-                     <table class="table">
-                        <thead>
-                           <tr>
-                              <th>Manuset</th>
-                           </tr>
-                        </thead>
-                        <tbody id = "outputManuset_IAP_SRA3">
-                        </tbody>
-                     </table>
-                  </div>
-               </div>
-               <div class="col-lg-4 col-xl-4">
-                  <div class="table-responsive">
-                     <table class="table">
-                        <thead>
-                           <tr>
-                              <th>Flex mode</th>
-                           </tr>
-                        </thead>
-                        <tbody id = "outputFlexMode_IAP_SRA3">
-                        </tbody>
-                     </table>
-                  </div>
-               </div>
+               
             </div>
          </div>
       </div>

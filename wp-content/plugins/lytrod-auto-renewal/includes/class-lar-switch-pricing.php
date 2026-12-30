@@ -42,19 +42,35 @@ if ( ! defined( 'ABSPATH' ) ) {
 class LAR_Switch_Pricing {
 
 	public static function init() {
-		// All three gate the proration paths in WCS_Switch_Totals_Calculator. Pinning only
-		// the recurring-price one would leave the sign-up fee exposed the moment the site
-		// option changes, so assert all of them in code.
+		// Two groups, and the distinction matters. These gate the PRICE: proration is
+		// allowed only for a genuine Base -> Plus tier change. Pinning only the
+		// recurring-price one would leave the sign-up fee exposed the moment the site
+		// option changes, so assert both in code.
 		add_filter( 'wcs_switch_should_prorate_recurring_price', array( __CLASS__, 'filter_should_prorate' ), 10, 2 );
 		add_filter( 'wcs_switch_should_prorate_sign_up_fee', array( __CLASS__, 'filter_should_prorate' ), 10, 2 );
-		add_filter( 'wcs_switch_should_extend_prepaid_term', array( __CLASS__, 'filter_should_prorate' ), 10, 2 );
+
+		// The customer's expiry date is never up for negotiation on this store: "Add Years"
+		// appends the years it sells, and "Upgrade to Plus" keeps the date the customer
+		// already has and charges the difference for the time remaining. So every filter
+		// that moves the TERM is pinned off, for every switch, regardless of tier.
+		//
+		// wcs_switch_proration_reduce_pre_paid_term is the one that was missed, and it is
+		// the reason order #30298's receipt quoted July 4 2027 against an expiry of
+		// November 2 2027. WCS treats a Plus upgrade as an 'upgrade', and for an upgrade
+		// reduce_prepaid_term() divides everything the customer has paid this period by the
+		// NEW price per day and ends the term there: ($300 resubscribe + $301.16 upgrade) /
+		// ($900/365) = 244 days from 2 November = 4 July. The customer paid to add Plus to
+		// the year they already owned, not to buy 244 days of it.
+		add_filter( 'wcs_switch_proration_reduce_pre_paid_term', '__return_false', 10 );
+		add_filter( 'wcs_switch_should_extend_prepaid_term', '__return_false', 10 );
 
 		// apportion_length() runs OUTSIDE the proration gate above, so it needs pinning
 		// separately. It is inert while a variation's _subscription_length is 0, which is
 		// true of every Add Years variation except 26807 ("VRCut - 2 Years", length 2 -
 		// a data-entry slip). Left unpinned, that one variation would be given a real
 		// length and therefore an end date, stopping the licence instead of extending it.
-		add_filter( 'wcs_switch_should_prorate_length', array( __CLASS__, 'filter_should_prorate' ), 10, 2 );
+		// Length is a term, so it is off for a tier upgrade too, not just for Add Years.
+		add_filter( 'wcs_switch_should_prorate_length', '__return_false', 10 );
 
 		// Pin the amount due today. Turning proration off is NOT sufficient on its own:
 		// WCS_Switch_Totals_Calculator::calculate_prorated_totals() sets
@@ -182,6 +198,17 @@ class LAR_Switch_Pricing {
 	 */
 	public static function filter_due_today_price( $price, $product ) {
 		if ( ! function_exists( 'WC' ) || ! WC()->cart || ! is_a( $product, 'WC_Product' ) ) {
+			return $price;
+		}
+
+		// WC_Subscriptions_Cart applies this filter OUTSIDE its `'none' == $calculation_type`
+		// branch (class-wc-subscriptions-cart.php:236), so it fires for the recurring cart
+		// as well as the amount due today. Pinning the recurring cart wrote the one-off
+		// switch figure in as the ongoing price: subscription 30297 was left renewing at
+		// $301.16 a year against a $900 VRCut Plus, and an "Add Years" multi-year variation
+		// would likewise have renewed at its whole multi-year fee. Only the up-front total
+		// is ours to set; the renewal price is the variation's own.
+		if ( ! class_exists( 'WC_Subscriptions_Cart' ) || 'none' !== WC_Subscriptions_Cart::get_calculation_type() ) {
 			return $price;
 		}
 

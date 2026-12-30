@@ -28,8 +28,7 @@ $.ajax({
   url: 'https://api.apispreadsheets.com/data/1008/?accessKey=4d7a2411cd96d7fbb53e2cc243311aa0&secretKey=4696868e1061aee437e875c16549abc8&dataFormat=column&blank=False',
  dataType: 'json'
 }).done(function(data){
-  console.log(data) 
-
+  
   for(let i = 0;i<data.IAP_11x17_preset_text.length;i++){
     // ------------------------Prime------------------
   $('#outputPreset_IP_11X17').append(`
@@ -723,7 +722,7 @@ $.ajax({
   dataType: 'json'
   }).done(function(data){
 
-    console.log(data)
+   
     for(let i = 0;i<data.VF_320x450_text.length;i++){
       // ------------------------Preset------------------
     $('#ouput_nano_320x450').append(` 
@@ -746,7 +745,7 @@ $.ajax({
     
   }
   for(let i = 0;i<data.VF_320x450_text.length;i++){
-    // console.log($('.defaultVF_320x450Image'+i))
+
       $('.defaultFocus13x19Link'+i).hover(function(){
         $('.defaultVF_320x450Image'+i).css('display','block')
       },function(){
@@ -1067,7 +1066,7 @@ url: 'https://api.apispreadsheets.com/data/19325/?accessKey=26879d48d19690775e57
 dataType: 'json'
 }).done(function(data){
 
-console.log(data)
+
 for(let i = 0;i<data.IAV_320x450_preset_archive_text.length;i++){
 
   // ------------------------AC------------------
@@ -1154,7 +1153,7 @@ $.ajax({
   dataType: 'json'
   }).done(function(data){
   
-  console.log(data)
+
   for(let i = 0;i<data.IAP_320x450_preset_text.length;i++){
     // ------------------------AC------------------
   $('#outputPreset_IAP_SRA3').append(` 
@@ -1266,6 +1265,53 @@ $.ajax({
   
   
   })
+
+
+
+
+ //Bizcard cut BC_85x14_text
+ 
+ $.ajax({
+  method:'GET',
+  url: 'https://api.apispreadsheets.com/data/K7zbbHTzdlnpdiWf/?accessKey=b6ddd4b1b47804b0cc47ea5066445210&secretKey=d0ca06f317c5a803259c0b29cbf9161c&dataFormat=column&blank=False',
+  dataType: 'json'
+}).done(function(data){
+  for(let i = 0;i<data.BC_85x14_text.length;i++){
+      $('#output_BC_85x14').append(`
+      <tr>
+          <td>
+            <a href="/demonstration_files/bizcardcut/85x14/${data.BC_85x14_text[i]}" target="_blank"><i class="fa fa-file-pdf"></i>
+            ${data.BC_85x14_text[i]}</a> 
+          </td>
+      </tr>
+        `)
+    
+  }
+})
+//BC_85x11_text
+ $.ajax({
+  method:'GET',
+  url: 'https://api.apispreadsheets.com/data/JiO4F51kkjp5Fgkc/?accessKey=9d2d1414c33292992619863e49fa3233&secretKey=98de44fbac7d2f3535667880b130d942&dataFormat=column&blank=False',
+  dataType: 'json'
+}).done(function(data){
+  for(let i = 0;i<data.BC_85x11_text.length;i++){
+      $('#output_BC_85x11').append(`
+      <tr>
+          <td>
+            <a href="/demonstration_files/bizcardcut/85x11/${data.BC_85x11_text[i]}" target="_blank"><i class="fa fa-file-pdf"></i>
+            ${data.BC_85x11_text[i]}</a> 
+          </td>
+      </tr>
+        `)
+    
+  }
+
+  // console.log(data)
+})
+ 
+ 
+ 
+
 //----Intellicut and Intellicut Global Aerocut X Pro 13X19-------------------------------
 
 
