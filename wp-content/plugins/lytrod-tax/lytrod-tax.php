@@ -1,0 +1,33 @@
+<?php
+/**
+ * Plugin Name: Lytrod California Sales Tax
+ * Plugin URI:  https://lytrod.com
+ * Description: Charges California sales tax on paid checkouts and renewals, using the state's own rate for each billing address.
+ * Version:     1.0.0
+ * Author:      Lytrod Software
+ * Text Domain: lytrod-tax
+ * Requires Plugins: woocommerce, woocommerce-subscriptions
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+define( 'LTAX_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
+
+require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-rules.php';
+require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-rates.php';
+
+add_action(
+	'plugins_loaded',
+	function () {
+		if ( ! class_exists( 'WooCommerce' ) || ! class_exists( 'WC_Subscriptions' ) ) {
+			return;
+		}
+
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-cli.php';
+			WP_CLI::add_command( 'lytrod-tax', 'LTAX_CLI' );
+		}
+	}
+);
