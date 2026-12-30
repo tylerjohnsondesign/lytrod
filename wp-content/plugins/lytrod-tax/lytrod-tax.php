@@ -39,6 +39,7 @@ add_action(
 		LTAX_Admin::init();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-notices.php';
 			require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-cli.php';
 			WP_CLI::add_command( 'lytrod-tax', 'LTAX_CLI' );
 		}

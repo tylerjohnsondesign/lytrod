@@ -1,0 +1,123 @@
+<?php
+/**
+ * One-time emails about California sales tax. Sent only by `wp lytrod-tax notice`.
+ *
+ * @package lytrod-tax
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class LTAX_Notices {
+
+	/**
+	 * Customers with an active subscription who should get a notice.
+	 *
+	 * @param string $type tax (California address) or address (no usable address).
+	 * @return array Customer ID => id, email, name, sent.
+	 */
+	public static function recipients( $type ) {
+		$customers = array();
+
+		foreach ( wcs_get_subscriptions(
+			array(
+				'subscriptions_per_page' => -1,
+				'subscription_status'    => 'active',
+			)
+		) as $subscription ) {
+			$id = $subscription->get_customer_id();
+
+			if ( ! $id || isset( $customers[ $id ] ) || ! is_email( $subscription->get_billing_email() ) ) {
+				continue;
+			}
+
+			$source = LTAX_Renewals::address_source( $subscription );
+			$where  = $source ? LTAX_Rules::classify( LTAX_Calculator::address_of( $source ) ) : 'unknown';
+
+			if ( ( 'tax' === $type && 0 === strpos( $where, 'california' ) ) || ( 'address' === $type && 'unknown' === $where ) ) {
+				$customers[ $id ] = array(
+					'id'    => $id,
+					'email' => $subscription->get_billing_email(),
+					'name'  => $subscription->get_billing_first_name(),
+					'sent'  => (string) get_user_meta( $id, self::marker( $type ), true ),
+				);
+			}
+		}
+
+		return $customers;
+	}
+
+	/**
+	 * Send one notice, unless this customer has already had it.
+	 *
+	 * @param string $type     tax or address.
+	 * @param array  $customer From recipients().
+	 * @return bool
+	 */
+	public static function send( $type, $customer ) {
+		if ( $customer['sent'] ) {
+			return false;
+		}
+
+		$copy = self::copy( $type );
+		/* translators: %s: customer first name. */
+		$html = '<p>' . esc_html( $customer['name'] ? sprintf( __( 'Hello %s,', 'lytrod-tax' ), $customer['name'] ) : __( 'Hello,', 'lytrod-tax' ) ) . '</p>';
+
+		foreach ( $copy['body'] as $paragraph ) {
+			$html .= '<p>' . esc_html( $paragraph ) . '</p>';
+		}
+
+		$mailer  = WC()->mailer();
+		$args    = array(
+			'heading' => $copy['subject'],
+			'cta'     => array(
+				'label' => $copy['button'],
+				'url'   => LTAX_Renewals::address_url(),
+			),
+		);
+		$message = function_exists( 'lytrod_emails_wrap' ) ? lytrod_emails_wrap( $html, $args ) : $mailer->wrap_message( $copy['subject'], $html );
+
+		if ( ! $mailer->send( $customer['email'], $copy['subject'], $message ) ) {
+			return false;
+		}
+
+		update_user_meta( $customer['id'], self::marker( $type ), current_time( 'mysql' ) );
+
+		return true;
+	}
+
+	private static function marker( $type ) {
+		return '_ltax_notice_' . $type;
+	}
+
+	/**
+	 * DRAFT wording. The client must approve it before anything is sent.
+	 *
+	 * @param string $type tax or address.
+	 * @return array
+	 */
+	private static function copy( $type ) {
+		if ( 'address' === $type ) {
+			return array(
+				'subject' => __( 'Please add your billing address', 'lytrod-tax' ),
+				'body'    => array(
+					__( 'We do not have a billing address for your Lytrod software license.', 'lytrod-tax' ),
+					__( 'California now charges sales tax on software. We need your address to work out whether it applies to your next renewal. If you are outside California, we will not charge California sales tax.', 'lytrod-tax' ),
+					__( 'Please sign in and add your billing address before your next renewal.', 'lytrod-tax' ),
+				),
+				'button'  => __( 'Add your billing address', 'lytrod-tax' ),
+			);
+		}
+
+		return array(
+			'subject' => __( 'California sales tax on your software license', 'lytrod-tax' ),
+			'body'    => array(
+				__( 'Since January 1, 2027, California charges sales tax on software. This includes license renewals.', 'lytrod-tax' ),
+				__( 'Your license price has not changed. Your next renewal will include state and local sales tax, based on your billing address. We will show the estimated tax and total in your renewal reminder.', 'lytrod-tax' ),
+				__( 'If your billing address has changed, please update it before your next renewal.', 'lytrod-tax' ),
+			),
+			'button'  => __( 'Check your billing address', 'lytrod-tax' ),
+		);
+	}
+}
