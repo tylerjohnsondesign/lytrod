@@ -1,0 +1,198 @@
+<?php
+/**
+ * Gives WooCommerce the right rate for each California address. WooCommerce does the
+ * arithmetic, the totals and the reports.
+ *
+ * @package lytrod-tax
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class LTAX_Calculator {
+
+	/**
+	 * Class given to the rate rows this plugin adds. No product uses it, so WooCommerce can
+	 * never apply one of those rows by itself.
+	 */
+	const RATE_CLASS = 'ltax-managed';
+
+	/**
+	 * Address of the order being calculated. Null when no order is, which means the cart.
+	 *
+	 * @var array|null
+	 */
+	private static $order_address = null;
+
+	public static function init() {
+		add_filter( 'woocommerce_find_rates', array( __CLASS__, 'filter_rates' ), 99 );
+
+		// WooCommerce asks for rates by city and ZIP only, so remember whose they are.
+		add_action( 'woocommerce_order_before_calculate_taxes', array( __CLASS__, 'remember_order' ), 10, 2 );
+		add_action( 'woocommerce_order_after_calculate_totals', array( __CLASS__, 'forget_order' ) );
+		add_action( 'woocommerce_before_calculate_totals', array( __CLASS__, 'forget_order' ), 0 );
+	}
+
+	/**
+	 * Replace whatever rates WooCommerce found with the state's rate for the address.
+	 *
+	 * @param array $rates Rates found in WooCommerce's own table.
+	 * @return array
+	 */
+	public static function filter_rates( $rates ) {
+		if ( ! LTAX_Settings::is_on() ) {
+			return $rates;
+		}
+
+		$address = self::$order_address;
+
+		if ( null === $address ) {
+			if ( ! WC()->customer ) {
+				return array();
+			}
+
+			$address = self::address_of( WC()->customer );
+		}
+
+		if ( 0 !== strpos( LTAX_Rules::classify( $address ), 'california' ) ) {
+			return array();
+		}
+
+		return self::rate_row( LTAX_Rates::for_address( $address ) );
+	}
+
+	/**
+	 * Note the address of an order whose taxes are about to be calculated.
+	 *
+	 * @param array             $args  Location override, used by the order screen.
+	 * @param WC_Abstract_Order $order Order.
+	 */
+	public static function remember_order( $args, $order ) {
+		$address = self::address_of( $order );
+
+		foreach ( array( 'country', 'state', 'city', 'postcode' ) as $part ) {
+			if ( ! empty( $args[ $part ] ) ) {
+				$address[ $part ] = $args[ $part ];
+			}
+		}
+
+		self::$order_address = $address;
+	}
+
+	public static function forget_order() {
+		self::$order_address = null;
+	}
+
+	/**
+	 * Recalculate an order's tax from its billing address, and record how it was worked out.
+	 *
+	 * Item prices are never changed: WooCommerce adds up the prices already on the order.
+	 *
+	 * @param WC_Order $order Order. Saved by this call.
+	 */
+	public static function tax_order( $order ) {
+		$order->calculate_totals( true );
+		self::record( $order );
+		$order->save();
+	}
+
+	/**
+	 * Record the rate on an order, where it came from, and anything staff should check.
+	 *
+	 * @param WC_Order $order Order. The caller saves it.
+	 */
+	public static function record( $order ) {
+		foreach ( array( '_ltax_rate', '_ltax_area', '_ltax_tac', '_ltax_source', '_ltax_flag' ) as $key ) {
+			$order->delete_meta_data( $key );
+		}
+
+		$address = self::address_of( $order );
+
+		if ( 0 !== strpos( LTAX_Rules::classify( $address ), 'california' ) ) {
+			return;
+		}
+
+		$rate = LTAX_Rates::for_address( $address );
+
+		$order->update_meta_data( '_ltax_rate', $rate['rate'] );
+		$order->update_meta_data( '_ltax_area', $rate['area'] );
+		$order->update_meta_data( '_ltax_tac', $rate['tac'] );
+		$order->update_meta_data( '_ltax_source', $rate['source'] );
+
+		if ( $rate['flag'] ) {
+			$order->update_meta_data( '_ltax_flag', $rate['flag'] );
+		}
+	}
+
+	/**
+	 * Billing address of an order, subscription or customer.
+	 *
+	 * @param WC_Abstract_Order|WC_Customer $object Object.
+	 * @return array country, state, street, city, postcode.
+	 */
+	public static function address_of( $object ) {
+		return array(
+			'country'  => (string) $object->get_billing_country(),
+			'state'    => (string) $object->get_billing_state(),
+			'street'   => (string) $object->get_billing_address_1(),
+			'city'     => (string) $object->get_billing_city(),
+			'postcode' => (string) $object->get_billing_postcode(),
+		);
+	}
+
+	/**
+	 * A rate in the shape WooCommerce expects, backed by a row in its rate table.
+	 *
+	 * Reports and receipts read the area's name from that row. A changed rate gets a new
+	 * row, so past orders keep the rate they were charged.
+	 *
+	 * @param array $rate From LTAX_Rates::for_address().
+	 * @return array
+	 */
+	private static function rate_row( $rate ) {
+		global $wpdb;
+
+		static $ids = array();
+
+		$name    = 'California sales tax, ' . $rate['area'];
+		$percent = number_format( $rate['rate'] * 100, 4, '.', '' );
+		$key     = $name . $percent;
+
+		if ( ! isset( $ids[ $key ] ) ) {
+			$ids[ $key ] = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT tax_rate_id FROM {$wpdb->prefix}woocommerce_tax_rates WHERE tax_rate_class = %s AND tax_rate_name = %s AND tax_rate = %s",
+					self::RATE_CLASS,
+					$name,
+					$percent
+				)
+			);
+		}
+
+		if ( ! $ids[ $key ] ) {
+			$ids[ $key ] = (int) WC_Tax::_insert_tax_rate(
+				array(
+					'tax_rate_country'  => 'US',
+					'tax_rate_state'    => 'CA',
+					'tax_rate'          => $percent,
+					'tax_rate_name'     => $name,
+					'tax_rate_priority' => 1,
+					'tax_rate_compound' => 0,
+					'tax_rate_shipping' => 0,
+					'tax_rate_order'    => 0,
+					'tax_rate_class'    => self::RATE_CLASS,
+				)
+			);
+		}
+
+		return array(
+			$ids[ $key ] => array(
+				'rate'     => (float) $percent,
+				'label'    => $name,
+				'shipping' => 'no',
+				'compound' => 'no',
+			),
+		);
+	}
+}
