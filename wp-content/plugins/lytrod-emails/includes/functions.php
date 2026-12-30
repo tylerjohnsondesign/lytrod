@@ -248,6 +248,69 @@ function lytrod_emails_intro( $order, $email = null, string $lede = '' ): string
 }
 
 /**
+ * Render the sales tax a renewal will carry, or a request for the address needed to work it out.
+ *
+ * The figures come from the lytrod-tax plugin. Without it, or while its switch is off, this
+ * prints nothing and the reminders read as they always have.
+ *
+ * @param mixed $subscription Subscription.
+ * @param bool  $plain        Whether to return plain text.
+ * @return string
+ */
+function lytrod_emails_renewal_tax( $subscription, bool $plain = false ): string {
+    /**
+     * Filter the tax details shown in a renewal reminder.
+     *
+     * @param array|null $details      Optional keys: price, tax, total, area and address_url.
+     * @param mixed      $subscription Subscription.
+     */
+    $details = apply_filters( 'lytrod_emails_renewal_tax', null, $subscription );
+
+    if ( ! is_array( $details ) ) {
+        return '';
+    }
+
+    $lines = array();
+    $ask   = '';
+
+    if ( isset( $details['tax'] ) ) {
+        $currency = array( 'currency' => $subscription->get_currency() );
+        $lines    = array(
+            __( 'License renewal', 'lytrod-emails' ) => wc_price( $details['price'], $currency ),
+            /* translators: %s: name of the local tax area. */
+            sprintf( __( 'Estimated California sales tax, %s', 'lytrod-emails' ), $details['area'] ) => wc_price( $details['tax'], $currency ),
+            __( 'Estimated total', 'lytrod-emails' ) => wc_price( $details['total'], $currency ),
+        );
+    }
+
+    if ( ! empty( $details['address_url'] ) ) {
+        $ask = __( 'We need your full billing address to work out whether sales tax applies to your renewal. Please add it before your renewal date.', 'lytrod-emails' );
+    }
+
+    if ( $plain ) {
+        $text = '';
+
+        foreach ( $lines as $label => $value ) {
+            $text .= $label . ': ' . html_entity_decode( wp_strip_all_tags( $value ), ENT_QUOTES, 'UTF-8' ) . "\n";
+        }
+
+        return $text . ( '' !== $ask ? $ask . "\n" . esc_url_raw( $details['address_url'] ) . "\n" : '' );
+    }
+
+    $html = '';
+
+    foreach ( $lines as $label => $value ) {
+        $html .= '<p class="lytrod-panel-text">' . esc_html( $label ) . ': <strong>' . wp_kses_post( $value ) . '</strong></p>';
+    }
+
+    if ( '' !== $ask ) {
+        $html .= '<p class="lytrod-panel-text">' . esc_html( $ask ) . ' <a href="' . esc_url( $details['address_url'] ) . '">' . esc_html__( 'Add your billing address', 'lytrod-emails' ) . '</a></p>';
+    }
+
+    return lytrod_emails_panel( $html, isset( $details['tax'] ) ? __( 'Your renewal total', 'lytrod-emails' ) : __( 'Billing address needed', 'lytrod-emails' ) );
+}
+
+/**
  * Render the subscription status table shared by the cancelled, expired and
  * suspended subscription admin emails.
  *
@@ -507,8 +570,8 @@ function lytrod_emails_payment_summary( $order ): string {
         $rows[] = array( 'label' => __( 'Shipping', 'lytrod-emails' ), 'value' => wc_price( $shipping, $currency ) );
     }
 
-    // Taxes are disabled store-wide, so the row would always read $0.00.
-    if ( wc_tax_enabled() && $tax > 0 ) {
+    // Only California customers are charged tax, so most orders have no row.
+    if ( $tax > 0 ) {
         $rows[] = array( 'label' => __( 'Tax', 'lytrod-emails' ), 'value' => wc_price( $tax, $currency ) );
     }
 

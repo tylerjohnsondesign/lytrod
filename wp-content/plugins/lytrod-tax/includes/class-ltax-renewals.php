@@ -19,6 +19,8 @@ class LTAX_Renewals {
 		// Runs inside wcs_create_renewal_order(), ahead of the gateway being given an amount.
 		add_filter( 'wcs_renewal_order_created', array( __CLASS__, 'tax_renewal' ), 20, 2 );
 
+		add_filter( 'lytrod_emails_renewal_tax', array( __CLASS__, 'estimate' ), 10, 2 );
+
 		add_action( 'woocommerce_customer_save_address', array( __CLASS__, 'update_subscriptions' ), 20, 2 );
 		add_filter( 'woocommerce_account_menu_items', array( __CLASS__, 'show_address_page' ), 99 );
 	}
@@ -42,6 +44,60 @@ class LTAX_Renewals {
 		LTAX_Calculator::tax_order( $order );
 
 		return $order;
+	}
+
+	/**
+	 * The tax a renewal will carry, for the reminder emails.
+	 *
+	 * @param array|null      $details      Unused.
+	 * @param WC_Subscription $subscription Subscription.
+	 * @return array|null Null when there is nothing to tell the customer.
+	 */
+	public static function estimate( $details, $subscription ) {
+		if ( ! LTAX_Settings::is_on() ) {
+			return $details;
+		}
+
+		$source  = self::address_source( $subscription );
+		$address = $source ? LTAX_Calculator::address_of( $source ) : null;
+		$where   = $address ? LTAX_Rules::classify( $address ) : 'unknown';
+
+		if ( 'elsewhere' === $where ) {
+			return null;
+		}
+
+		$estimate = array();
+
+		if ( 'california' !== $where ) {
+			$estimate['address_url'] = self::address_url();
+		}
+
+		if ( 'unknown' !== $where ) {
+			$rate = LTAX_Rates::for_address( $address );
+			$tax  = 0.0;
+
+			foreach ( $subscription->get_items() as $item ) {
+				if ( 'taxable' === $item->get_tax_status() ) {
+					$tax += wc_round_tax_total( (float) $item->get_total() * $rate['rate'] );
+				}
+			}
+
+			$estimate['area']  = $rate['area'];
+			$estimate['price'] = (float) $subscription->get_total() - (float) $subscription->get_total_tax();
+			$estimate['tax']   = $tax;
+			$estimate['total'] = $estimate['price'] + $tax;
+		}
+
+		return $estimate;
+	}
+
+	/**
+	 * Where a customer edits their billing address.
+	 *
+	 * @return string
+	 */
+	public static function address_url() {
+		return wc_get_endpoint_url( 'edit-address', 'billing', wc_get_page_permalink( 'myaccount' ) );
 	}
 
 	/**
