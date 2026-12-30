@@ -20,6 +20,7 @@ require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-rates.php';
 require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-settings.php';
 require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-calculator.php';
 require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-renewals.php';
+require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-checkout.php';
 
 add_action(
 	'plugins_loaded',
@@ -31,6 +32,7 @@ add_action(
 		LTAX_Settings::init();
 		LTAX_Calculator::init();
 		LTAX_Renewals::init();
+		LTAX_Checkout::init();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-cli.php';
