@@ -1,0 +1,115 @@
+<?php
+/**
+ * Shows staff how an order was taxed, and lets them find the ones to check.
+ *
+ * Built for the posts-based order screens this store uses.
+ *
+ * @package lytrod-tax
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class LTAX_Admin {
+
+	const FILTER = 'ltax_check';
+
+	public static function init() {
+		add_action( 'add_meta_boxes_shop_order', array( __CLASS__, 'add_box' ) );
+		add_action( 'restrict_manage_posts', array( __CLASS__, 'show_filter' ) );
+		add_action( 'pre_get_posts', array( __CLASS__, 'apply_filter' ) );
+	}
+
+	/**
+	 * What each flag means to staff.
+	 *
+	 * @return array
+	 */
+	private static function flags() {
+		return array(
+			'no_address'         => __( 'No billing address, so no tax was charged. Ask the customer for one.', 'lytrod-tax' ),
+			'incomplete_address' => __( 'Incomplete California address. The statewide base rate was used.', 'lytrod-tax' ),
+			'lookup_failed'      => __( 'The state could not match this address, or its service was down. The last known or statewide base rate was used.', 'lytrod-tax' ),
+			'several_rates'      => __( 'The address is on a tax boundary. The lowest matching rate was used.', 'lytrod-tax' ),
+		);
+	}
+
+	public static function add_box() {
+		if ( current_user_can( 'edit_shop_orders' ) ) {
+			add_meta_box( 'ltax', __( 'California sales tax', 'lytrod-tax' ), array( __CLASS__, 'show_box' ), 'shop_order', 'side' );
+		}
+	}
+
+	/**
+	 * @param WP_Post $post Order post.
+	 */
+	public static function show_box( $post ) {
+		$order = wc_get_order( $post->ID );
+		$rate  = $order ? $order->get_meta( '_ltax_rate' ) : '';
+		$flag  = $order ? $order->get_meta( '_ltax_flag' ) : '';
+
+		if ( '' === $rate && '' === $flag ) {
+			echo '<p>' . esc_html__( 'No California sales tax on this order.', 'lytrod-tax' ) . '</p>';
+			return;
+		}
+
+		if ( '' !== $rate ) {
+			$sources = array(
+				'state' => __( 'State rate lookup', 'lytrod-tax' ),
+				'saved' => __( 'Last rate found for this address', 'lytrod-tax' ),
+				'base'  => __( 'Statewide base rate', 'lytrod-tax' ),
+			);
+			$source  = $order->get_meta( '_ltax_source' );
+
+			printf(
+				'<p><strong>%1$s%%</strong> %2$s<br>%3$s%4$s</p>',
+				esc_html( (float) $rate * 100 ),
+				esc_html( $order->get_meta( '_ltax_area' ) ),
+				esc_html( isset( $sources[ $source ] ) ? $sources[ $source ] : $source ),
+				/* translators: %s: California tax area code. */
+				$order->get_meta( '_ltax_tac' ) ? '<br>' . esc_html( sprintf( __( 'Area code %s', 'lytrod-tax' ), $order->get_meta( '_ltax_tac' ) ) ) : ''
+			);
+		}
+
+		if ( '' !== $flag ) {
+			$flags = self::flags();
+			echo '<p><strong>' . esc_html__( 'Please check:', 'lytrod-tax' ) . '</strong> ' . esc_html( isset( $flags[ $flag ] ) ? $flags[ $flag ] : $flag ) . '</p>';
+		}
+	}
+
+	/**
+	 * @param string $post_type Post type being listed.
+	 */
+	public static function show_filter( $post_type ) {
+		if ( 'shop_order' !== $post_type ) {
+			return;
+		}
+
+		printf(
+			'<select name="%1$s"><option value="">%2$s</option><option value="1"%3$s>%4$s</option></select>',
+			esc_attr( self::FILTER ),
+			esc_html__( 'All sales tax', 'lytrod-tax' ),
+			selected( ! empty( $_GET[ self::FILTER ] ), true, false ), // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only filter.
+			esc_html__( 'Sales tax to check', 'lytrod-tax' )
+		);
+	}
+
+	/**
+	 * @param WP_Query $query Query.
+	 */
+	public static function apply_filter( $query ) {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only filter.
+		if ( ! is_admin() || ! $query->is_main_query() || 'shop_order' !== $query->get( 'post_type' ) || empty( $_GET[ self::FILTER ] ) ) {
+			return;
+		}
+
+		$meta   = (array) $query->get( 'meta_query' );
+		$meta[] = array(
+			'key'     => '_ltax_flag',
+			'compare' => 'EXISTS',
+		);
+
+		$query->set( 'meta_query', array_filter( $meta ) );
+	}
+}
