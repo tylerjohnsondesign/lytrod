@@ -22,6 +22,9 @@ class LTAX_Checkout {
 
 		add_filter( 'woocommerce_checkout_get_value', array( __CLASS__, 'fill_from_profile' ), 99, 2 );
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'update_subscriptions' ), 20, 3 );
+
+		// After subscriptions-upgrader rewrites item prices at priority 10.
+		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'record_tax' ), 20, 3 );
 	}
 
 	/**
@@ -125,6 +128,20 @@ class LTAX_Checkout {
 		foreach ( wcs_get_subscriptions_for_order( $order, array( 'order_type' => array( 'renewal', 'switch', 'resubscribe' ) ) ) as $subscription ) {
 			LTAX_Renewals::copy_address( $order, $subscription );
 			$subscription->save();
+		}
+	}
+
+	/**
+	 * Record on the order how its tax was worked out.
+	 *
+	 * @param int      $order_id Order ID.
+	 * @param array    $posted   Checkout fields.
+	 * @param WC_Order $order    Order.
+	 */
+	public static function record_tax( $order_id, $posted, $order ) {
+		if ( LTAX_Settings::is_on() ) {
+			LTAX_Calculator::record( $order );
+			$order->save();
 		}
 	}
 }

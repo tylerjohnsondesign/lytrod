@@ -48,7 +48,8 @@ class LTAX_Calculator {
 		$address = self::$order_address;
 
 		if ( null === $address ) {
-			if ( ! WC()->customer ) {
+			// A free registration owes nothing, whatever the customer's profile says.
+			if ( ! WC()->customer || ! LTAX_Checkout::takes_money() ) {
 				return array();
 			}
 
