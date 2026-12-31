@@ -19,6 +19,11 @@ class LTAX_Settings {
 	const SAVED_OPTION = 'lytrod_tax_saved_statuses';
 
 	/**
+	 * The store's own values for the pinned settings, as they were when tax was switched on.
+	 */
+	const SAVED_SETTINGS = 'lytrod_tax_saved_settings';
+
+	/**
 	 * Success Plans. They are services, so they are not taxed unless the accountant says so.
 	 */
 	const SUCCESS_PLANS = array( 29216, 29217, 29219 );
@@ -50,6 +55,24 @@ class LTAX_Settings {
 				static function ( $current ) use ( $value ) {
 					return self::is_on() ? $value : $current;
 				}
+			);
+
+			/*
+			 * Keep the pin out of the database.
+			 *
+			 * WC_Admin_Settings::save_fields() writes back whatever the form displayed, and the
+			 * form reads through the filter above -- so one staff member saving
+			 * WooCommerce -> Settings -> General while tax was on would have made the pinned
+			 * values permanent, and turning tax off would not have undone it. While the switch is
+			 * on, a save of these four is a no-op: the store's own value stays.
+			 */
+			add_filter(
+				'pre_update_option_' . $option,
+				static function ( $new_value, $old_value ) {
+					return self::is_on() ? $old_value : $new_value;
+				},
+				10,
+				2
 			);
 		}
 	}
@@ -94,6 +117,16 @@ class LTAX_Settings {
 		}
 
 		update_option( self::SAVED_OPTION, $saved, false );
+
+		// Record the store's own settings before the pin starts answering for them, so `off` can
+		// put back anything that drifted.
+		$settings = array();
+
+		foreach ( array_keys( self::PINNED ) as $option ) {
+			$settings[ $option ] = get_option( $option );
+		}
+
+		update_option( self::SAVED_SETTINGS, $settings, false );
 		update_option( self::SWITCH_OPTION, 'yes' );
 	}
 
@@ -102,7 +135,26 @@ class LTAX_Settings {
 	 */
 	public static function turn_off() {
 		self::restore_success_plans();
+
+		// The switch has to go off first: while it is on, the pin above blocks these writes.
 		update_option( self::SWITCH_OPTION, 'no' );
+
+		$settings = get_option( self::SAVED_SETTINGS, array() );
+
+		if ( is_array( $settings ) ) {
+			foreach ( $settings as $option => $value ) {
+				if ( array_key_exists( $option, self::PINNED ) && get_option( $option ) !== $value ) {
+					update_option( $option, $value );
+				}
+			}
+		}
+
+		delete_option( self::SAVED_SETTINGS );
+
+		// Saved rates are only meaningful while tax is being charged.
+		if ( class_exists( 'LTAX_Rates' ) ) {
+			LTAX_Rates::purge();
+		}
 	}
 
 	private static function restore_success_plans() {
