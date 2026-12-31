@@ -64,6 +64,7 @@ class LTAX_Admin {
 			'incomplete_address' => __( 'Incomplete California address. The statewide base rate was used.', 'lytrod-tax' ),
 			'lookup_failed'      => __( 'The state could not match this address, or its service was down. The last known or statewide base rate was used.', 'lytrod-tax' ),
 			'several_rates'      => __( 'The address is on a tax boundary. The lowest matching rate was used.', 'lytrod-tax' ),
+			'stale_rate'         => __( 'The state could not be reached, and the rate on file predates the current quarter. District rates change each quarter, so check this one.', 'lytrod-tax' ),
 		);
 	}
 
@@ -91,6 +92,7 @@ class LTAX_Admin {
 				'state' => __( 'State rate lookup', 'lytrod-tax' ),
 				'saved' => __( 'Last rate found for this address', 'lytrod-tax' ),
 				'base'  => __( 'Statewide base rate', 'lytrod-tax' ),
+				'cache_stale' => __( 'Rate on file from a previous quarter', 'lytrod-tax' ),
 			);
 			$source  = $order->get_meta( '_ltax_source' );
 

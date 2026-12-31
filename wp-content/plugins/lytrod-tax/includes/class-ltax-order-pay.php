@@ -62,6 +62,8 @@ class LTAX_Order_Pay {
 
 			if ( self::save_address( $order ) ) {
 				LTAX_Calculator::tax_order( $order );
+				$order->update_meta_data( self::PREPARED, self::address_fingerprint( $order ) );
+				$order->save_meta_data();
 				wp_safe_redirect( $order->get_checkout_payment_url() );
 				exit;
 			}
@@ -74,21 +76,38 @@ class LTAX_Order_Pay {
 		}
 
 		/*
-		 * Only tax an order this page has not already taxed.
+		 * Tax an order once per address, not once per order.
 		 *
 		 * tax_order() runs calculate_totals(), which restates the order total as the sum of its
 		 * line items. Doing that on every view meant anyone holding the payment link -- for a
 		 * staff-created guest order, the only credential, and it travels in an emailed URL --
-		 * could silently re-price an order whose total had been set by hand. The address can only
-		 * change here through the form above, which recalculates on its own.
+		 * could silently re-price an order whose total had been set by hand.
+		 *
+		 * Keying it on "has run" was wrong the other way: staff correcting a city or ZIP in
+		 * wp-admin does not recalculate tax, so the customer reopened the link and paid the
+		 * figure worked out for the old address. The marker holds the address it was taxed for.
 		 */
-		if ( '' !== (string) $order->get_meta( self::PREPARED, true ) ) {
+		$fingerprint = self::address_fingerprint( $order );
+
+		if ( (string) $order->get_meta( self::PREPARED, true ) === $fingerprint ) {
 			return;
 		}
 
 		LTAX_Calculator::tax_order( $order );
-		$order->update_meta_data( self::PREPARED, current_time( 'mysql' ) );
+		$order->update_meta_data( self::PREPARED, $fingerprint );
 		$order->save_meta_data();
+	}
+
+	/**
+	 * What the order's billing address was when its tax was last worked out.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	private static function address_fingerprint( $order ) {
+		$address = LTAX_Calculator::address_of( $order );
+
+		return md5( strtolower( implode( '|', array_map( 'trim', $address ) ) ) );
 	}
 
 	/**

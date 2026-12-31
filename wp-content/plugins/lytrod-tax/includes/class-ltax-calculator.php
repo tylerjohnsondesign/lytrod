@@ -132,7 +132,18 @@ class LTAX_Calculator {
 	 * @return void
 	 */
 	public static function record_admin_recalculation( $and_taxes, $order ) {
-		if ( ! $and_taxes || ! wp_doing_ajax() || ! current_user_can( 'edit_shop_orders' ) ) {
+		/*
+		 * Gate on the request, not on $and_taxes.
+		 *
+		 * TaxesController::calc_line_taxes_via_ajax() calls calculate_totals( false ), so
+		 * $and_taxes is false on exactly the path this was written for and it never ran. It did
+		 * run on anything reaching calculate_totals( true ) in admin -- coupon recalculation --
+		 * adding a rate lookup there for no reason.
+		 */
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Identifying the request only; WC_AJAX checks the nonce.
+		$action = isset( $_POST['action'] ) ? sanitize_key( wp_unslash( $_POST['action'] ) ) : '';
+
+		if ( 'woocommerce_calc_line_taxes' !== $action || ! current_user_can( 'edit_shop_orders' ) ) {
 			return;
 		}
 
