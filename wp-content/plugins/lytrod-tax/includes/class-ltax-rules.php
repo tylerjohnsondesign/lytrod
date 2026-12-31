@@ -47,21 +47,37 @@ class LTAX_Rules {
 	}
 
 	/**
-	 * Whether a run of failures is the service's fault rather than one visitor's.
+	 * Whether a run of failures means the service should stop being called.
 	 *
-	 * The answer turns on how many *sources* are failing, not how many attempts or how many
-	 * addresses. Nothing stops a logged-out visitor putting any number of addresses through
-	 * checkout, and sustained volume from one source is itself what makes a public service
-	 * throttle or slow -- both of which look like transport failures. Counting attempts, or
-	 * counting addresses, let one person's traffic re-price the whole store. Several different
-	 * visitors failing at once is what actually means the service is down.
+	 * Attempts in a row, cleared by any success. Counting distinct *visitors* was tried and could
+	 * not work: the only identifier available is the client address WooCommerce reads out of
+	 * request headers the client sends, so one machine presents as any number of visitors -- and
+	 * WP-CLI and cron have no visitor at all, so the count never passed one and a batch run kept
+	 * calling a dead service once per renewal.
 	 *
-	 * @param string[] $failed_sources Visitor identifiers that have failed in this window.
-	 * @param int      $needed         How many distinct ones before the service counts as down.
+	 * This is safe to count by attempt only because the caller excludes FAIL_ADDRESS. A reply that
+	 * refuses an address is chosen by whoever typed it; the service failing is not.
+	 *
+	 * @param int $failures Consecutive transport failures in this window.
+	 * @param int $needed   How many before the service counts as down.
 	 * @return bool
 	 */
-	public static function breaker_should_trip( $failed_sources, $needed ) {
-		return count( array_unique( (array) $failed_sources ) ) >= (int) $needed;
+	public static function breaker_should_trip( $failures, $needed ) {
+		return (int) $failures >= (int) $needed;
+	}
+
+	/**
+	 * One spelling of a value, with runs of whitespace collapsed.
+	 *
+	 * The cache key normalised whitespace and the city comparison in read_reply() did not, so
+	 * "Los  Angeles" and "Los Angeles" were one address for caching and two for choosing a rate:
+	 * the doubled spelling matched no city at a boundary and silently took the lowest rate going.
+	 *
+	 * @param mixed $text Value.
+	 * @return string
+	 */
+	public static function tidy( $text ) {
+		return trim( preg_replace( '/\s+/', ' ', (string) $text ) );
 	}
 
 	/**
@@ -184,7 +200,7 @@ class LTAX_Rules {
 				'area' => ucwords( strtolower( (string) ( $row['jurisdiction'] ?? '' ) ) ),
 				'tac'  => (string) ( $row['tac'] ?? '' ),
 				'flag' => '',
-				'city' => strtolower( trim( (string) ( $row['city'] ?? '' ) ) ),
+				'city' => strtolower( self::tidy( $row['city'] ?? '' ) ),
 			);
 		}
 
@@ -192,7 +208,7 @@ class LTAX_Rules {
 		$found = null;
 
 		foreach ( $rates as $rate ) {
-			if ( strtolower( trim( $city ) ) === $rate['city'] ) {
+			if ( strtolower( self::tidy( $city ) ) === $rate['city'] ) {
 				$found = $rate;
 				break;
 			}

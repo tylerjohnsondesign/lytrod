@@ -12,6 +12,8 @@ if ( PHP_SAPI !== 'cli' ) {
 define( 'ABSPATH', __DIR__ );
 
 require dirname( __DIR__ ) . '/includes/class-ltax-rules.php';
+require __DIR__ . '/wp-stub.php';
+require dirname( __DIR__ ) . '/includes/class-ltax-rates.php';
 
 $failed = 0;
 $passed = 0;
@@ -52,6 +54,14 @@ $pick = LTAX_Rules::read_reply( 200, $border, 'Vernon', '90058' );
 check( 'boundary: matches the other city', 0.1025, $pick['rate'] );
 $pick = LTAX_Rules::read_reply( 200, $border, 'Huntington Park', '90058' );
 check( 'boundary: no city match takes the lowest and flags', array( 0.095, 'several_rates' ), array( $pick['rate'], $pick['flag'] ) );
+
+// A doubled space used to make the entered city match nothing, so the lowest rate at the boundary
+// was charged -- while the cache key collapsed the same whitespace, so both spellings shared it.
+$spaced = reply( array( array( 0.1025, 'SANTA FE SPRINGS', '1' ), array( 0.095, 'LOS ANGELES', '2' ) ), '1 Any St, Santa Fe Springs, CA 90670' );
+$pick   = LTAX_Rules::read_reply( 200, $spaced, 'Santa Fe Springs', '90670' );
+check( 'boundary: the entered city wins', array( 0.1025, '' ), array( $pick['rate'], $pick['flag'] ) );
+$pick = LTAX_Rules::read_reply( 200, $spaced, 'Santa  Fe  Springs', '90670' );
+check( 'boundary: a doubled space is the same city', array( 0.1025, '' ), array( $pick['rate'], $pick['flag'] ) );
 
 check( 'PO Box error', null, LTAX_Rules::read_reply( 400, '{"errors":[{"field":"Address"}]}', 'Sacramento', '94279' ) );
 check( 'not JSON', null, LTAX_Rules::read_reply( 200, '<html>', 'Sacramento', '95814' ) );
@@ -114,14 +124,13 @@ check( 'a null rate is not',              false, LTAX_Rules::is_usable_rate( arr
 check( 'a string is not',                 false, LTAX_Rules::is_usable_rate( 'garbage' ) );
 
 // --- When should the breaker trip? ------------------------------------------------------
-// One visitor hammering invented addresses produces transport failures too, once our own volume
-// makes the service throttle or slow -- and that visitor can use as many addresses as they like.
-// So the streak counts distinct *sources*: several different visitors failing at once is what
-// actually means the service is down.
-check( 'one visitor failing repeatedly',   false, LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip1', 'ip1', 'ip1', 'ip1' ), 3 ) );
-check( 'two visitors is not enough',       false, LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip2', 'ip1', 'ip2' ), 3 ) );
-check( 'three distinct visitors trips',    true,  LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip2', 'ip3' ), 3 ) );
-check( 'nothing recorded does not trip',   false, LTAX_Rules::breaker_should_trip( array(), 3 ) );
+// Attempts in a row. Counting distinct visitors was tried and could not work: the only identifier
+// available is the client address WooCommerce reads out of headers the client sends, so one
+// machine presents as any number of visitors, and WP-CLI and cron present as one forever.
+check( 'nothing recorded does not trip',   false, LTAX_Rules::breaker_should_trip( 0, 3 ) );
+check( 'one short does not trip',          false, LTAX_Rules::breaker_should_trip( 2, 3 ) );
+check( 'the third failure trips',          true,  LTAX_Rules::breaker_should_trip( 3, 3 ) );
+check( 'past the threshold still trips',   true,  LTAX_Rules::breaker_should_trip( 9, 3 ) );
 
 // --- A reply the state actually sent ----------------------------------------------------
 // Recorded 2026-12-31 from GetRateByAddress for 450 N St, Sacramento 95814 (a public building).
@@ -189,6 +198,175 @@ check( 'Canada, no state', 'elsewhere', LTAX_Rules::classify( addr( 'CA', '' ) )
 check( 'Italian province CA is not California', 'elsewhere', LTAX_Rules::classify( addr( 'IT', 'CA', 'Via Roma', 'Cagliari', '09100' ) ) );
 check( 'US with no state', 'unknown', LTAX_Rules::classify( addr( 'US', '', '', '', '94612' ) ) );
 check( 'nothing at all', 'unknown', LTAX_Rules::classify( addr( '', '' ) ) );
+
+// --- What gets charged, end to end ------------------------------------------------------
+// These run against the stub in tests/wp-stub.php. Everything above tests a decision in
+// isolation; this tests the order they are made in, which is where every defect in this file
+// has actually been -- a cap consulted before the cache, a breaker that could not tell a
+// refused address from a dead service, a retry window pushed out by the call that skipped it.
+
+function ca_addr( $street = '450 N St', $city = 'Sacramento', $zip = '95814' ) {
+	return array( 'country' => 'US', 'state' => 'CA', 'street' => $street, 'city' => $city, 'postcode' => $zip );
+}
+
+/** A reply giving one Sacramento rate. */
+function sac_reply() {
+	return WP_Stub::reply( 200, reply( array( array( 0.0875, 'SACRAMENTO', '03' ) ), '450 N St, Sacramento, CA 95814' ) );
+}
+
+/** The permanent row a rate was kept in, if one was written. */
+function saved_key() {
+	foreach ( array_keys( WP_Stub::$options ) as $name ) {
+		if ( 0 === strpos( $name, 'ltax_rate_' ) ) {
+			return $name;
+		}
+	}
+
+	return '';
+}
+
+// A rate already on file is used, and the state is not asked again.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+$first = LTAX_Rates::for_address( ca_addr(), true );
+check( 'the first lookup asks the state', array( 0.0875, 'state', 1 ), array( $first['rate'], $first['source'], WP_Stub::$requests ) );
+$again = LTAX_Rates::for_address( ca_addr(), true );
+check( 'a rate on file is not asked for again', array( 0.0875, 'state', 1 ), array( $again['rate'], $again['source'], WP_Stub::$requests ) );
+
+// An address merely typed into checkout must not leave a permanent row behind.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), false );
+check( 'an address only typed into checkout leaves no permanent row', '', saved_key() );
+
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), true );
+check( 'an address going onto an order is kept', true, '' !== saved_key() );
+
+// A rate from a previous quarter is charged, because it beats the base rate -- but it is reported
+// as what it is, so the flagged-orders filter surfaces it instead of it reading as a live lookup.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), true );
+$key                        = saved_key();
+$row                        = WP_Stub::$options[ $key ];
+$row['time']                = LTAX_Rates::quarter_start() - DAY_IN_SECONDS;
+WP_Stub::$options[ $key ]   = $row;
+WP_Stub::$transients        = array();
+WP_Stub::$replies           = array( new WP_Error( 'down', 'timed out' ) );
+$stale                      = LTAX_Rates::for_address( ca_addr(), false );
+check( 'a rate from last quarter is reported as stale, not as a lookup', array( 0.0875, 'cache_stale', 'stale_rate' ), array( $stale['rate'], $stale['source'], $stale['flag'] ) );
+
+// An address the service will not match is the visitor's choice, so it must never pause lookups
+// for anybody else. Five invented addresses, five attempts.
+WP_Stub::reset();
+WP_Stub::$replies = array( WP_Stub::reply( 400, '{"errors":[{"field":"Address"}]}' ) );
+$refused          = LTAX_Rates::for_address( ca_addr( '1 Made Up Rd' ), false );
+
+for ( $i = 2; $i <= 5; $i++ ) {
+	LTAX_Rates::for_address( ca_addr( $i . ' Made Up Rd' ), false );
+}
+
+check( 'a refused address is charged the base rate and flagged', array( LTAX_Rules::BASE_RATE, 'base', 'lookup_failed' ), array( $refused['rate'], $refused['source'], $refused['flag'] ) );
+check( 'refused addresses never pause lookups for anyone else', 5, WP_Stub::$requests );
+
+// The service being unreachable is different: after three in a row it stops being called.
+WP_Stub::reset();
+WP_Stub::$replies = array( new WP_Error( 'down', 'timed out' ) );
+
+for ( $i = 1; $i <= 6; $i++ ) {
+	LTAX_Rates::for_address( ca_addr( $i . ' Any St' ), false );
+}
+
+check( 'three failures in a row stop the calls', 3, WP_Stub::$requests );
+
+// While paused, one lookup a minute is let through, so recovery is found inside a minute rather
+// than whenever the pause happens to expire -- that window is the one where a California address
+// with nothing on file is charged 7.25%.
+delete_transient( 'ltax_lookup_probe' );
+WP_Stub::$replies = array( sac_reply() );
+$back             = LTAX_Rates::for_address( ca_addr( '7 Any St' ), false );
+check( 'a probe is let through once the minute is up', array( 'state', 4 ), array( $back['source'], WP_Stub::$requests ) );
+check( 'one working lookup lifts the pause', false, get_transient( 'ltax_lookup_down' ) );
+
+// One address is asked about once per retry window, and a call that skips the lookup must not
+// push that window further out -- update_order_review fires on every checkout keystroke, so it
+// used to keep its own window open for the whole session.
+WP_Stub::reset();
+WP_Stub::$replies = array( WP_Stub::reply( 400, '{"errors":[]}' ) );
+LTAX_Rates::for_address( ca_addr(), false );
+$wait = '';
+
+foreach ( array_keys( WP_Stub::$transients ) as $name ) {
+	if ( '_wait' === substr( $name, -5 ) ) {
+		$wait = $name;
+	}
+}
+
+check( 'a failed address starts a retry window', true, '' !== $wait );
+WP_Stub::$transients[ $wait ]['expires'] -= 100;
+$was                                      = WP_Stub::expiry( $wait );
+LTAX_Rates::for_address( ca_addr(), false );
+LTAX_Rates::for_address( ca_addr(), false );
+check( 'the same address is asked about once per window', 1, WP_Stub::$requests );
+check( 'skipping the lookup does not push the window out', $was, WP_Stub::expiry( $wait ) );
+
+// A half-written row must not keep the good rate out for good: it is never used, so if it also
+// blocked the write the address would never get a usable permanent rate at all.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), true );
+$key                      = saved_key();
+WP_Stub::$options[ $key ] = array( 'time' => time() + DAY_IN_SECONDS );
+WP_Stub::$transients      = array();
+LTAX_Rates::for_address( ca_addr(), true );
+$kept = WP_Stub::$options[ $key ];
+check( 'a half-written row does not block the good rate', 0.0875, is_array( $kept ) && isset( $kept['rate'] ) ? $kept['rate'] : null );
+
+// Switching tax off clears the cached rates without throwing away the last known ones, and it
+// has to work behind a persistent object cache, where transients never reach the options table.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), false );
+LTAX_Rates::purge( false );
+LTAX_Rates::for_address( ca_addr(), false );
+check( 'a purge puts the cached rate out of reach without finding it', 2, WP_Stub::$requests );
+
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), true );
+LTAX_Rates::purge( false );
+check( 'switching tax off keeps the last known rate', true, '' !== saved_key() );
+
+// An order being placed asks again, whatever was skipped while the customer was typing. This is
+// what makes manufacturing a failure worthless: the pause and the per-address wait can still be
+// triggered, but they cannot put anybody's own order on the base rate.
+WP_Stub::reset();
+WP_Stub::$replies = array( new WP_Error( 'down', 'timed out' ) );
+
+for ( $i = 1; $i <= 6; $i++ ) {
+	LTAX_Rates::for_address( ca_addr( $i . ' Any St' ), false );
+}
+
+$paused = LTAX_Rates::for_address( ca_addr(), false );
+check( 'lookups are paused and the base rate is charged', array( LTAX_Rules::BASE_RATE, 'base' ), array( $paused['rate'], $paused['source'] ) );
+
+$asks             = WP_Stub::$requests;
+WP_Stub::$replies = array( sac_reply() );
+check( 'an order being placed asks again anyway', true, LTAX_Rates::refresh( ca_addr() ) );
+check( 'and that is one request, not a retry loop', $asks + 1, WP_Stub::$requests );
+
+$priced = LTAX_Rates::for_address( ca_addr(), true );
+check( 'so the order is priced at the real rate', array( 0.0875, 'state', '' ), array( $priced['rate'], $priced['source'], $priced['flag'] ) );
+check( 'and the pause is lifted for everyone else too', false, get_transient( 'ltax_lookup_down' ) );
+
+// Renewals deliberately do not get this: a batch run through a real outage is what the pause is
+// for, so refresh() is never reached from there.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+check( 'nothing outside California is asked about', false, LTAX_Rates::refresh( array( 'country' => 'US', 'state' => 'OR', 'street' => '1 A St', 'city' => 'Portland', 'postcode' => '97205' ) ) );
+check( 'and no request was made for it', 0, WP_Stub::$requests );
 
 echo "$passed passed, $failed failed\n";
 exit( $failed ? 1 : 0 );

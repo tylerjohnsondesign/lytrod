@@ -27,23 +27,31 @@ class LTAX_Rates {
 	const RETRY_AFTER = 5 * MINUTE_IN_SECONDS;
 
 	/**
-	 * Distinct addresses that must fail before the service is treated as down for everyone.
+	 * Attempts in a row that must fail before the service is treated as down.
+	 *
+	 * Attempts, not sources. Who is asking cannot be established here: WooCommerce reads the client
+	 * address out of request headers the client sends, so a count of distinct visitors was forgeable
+	 * from one machine -- and under WP-CLI and cron there is no visitor at all, so it stuck at one,
+	 * never reached the threshold, and left a batch run making a blocking request per renewal right
+	 * through an outage. Only a transport failure is counted (see classify_failure), so an address
+	 * nobody can match never moves this.
 	 */
 	const FAILURES_BEFORE_DOWN = 3;
 
 	/**
-	 * New lookups one visitor may start in a minute.
+	 * How often one lookup is let through while the service counts as down, to see if it is back.
 	 *
-	 * Per visitor, not per site. A site-wide cap was itself a lever: whoever burned it put every
-	 * other customer on the base rate. This bounds the outbound traffic one source can cause
-	 * while leaving everyone else's pricing alone.
+	 * Without it the pause always runs the full RETRY_AFTER, and every California address with no
+	 * rate on file is charged the base rate for all of it. Probing shortens that to this.
 	 */
-	const LOOKUPS_PER_VISITOR = 20;
+	const PROBE_EVERY = MINUTE_IN_SECONDS;
 
 	/**
-	 * Where the address keys that have been written are listed.
+	 * Option holding the generation that cached rates are keyed under.
+	 *
+	 * Named so the `ltax_rate\_%` sweep in purge() does not match it.
 	 */
-	const INDEX = 'ltax_rate_index';
+	const GENERATION = 'ltax_rates_generation';
 
 
 	/**
@@ -61,7 +69,18 @@ class LTAX_Rates {
 		}
 
 		// Only a hash of the address is stored, never the address.
-		$key   = 'ltax_rate_' . md5( strtolower( preg_replace( '/\s+/', ' ', trim( $address['street'] ) . '|' . trim( $address['city'] ) . '|' . substr( trim( $address['postcode'] ), 0, 5 ) ) ) );
+		$hash  = self::address_hash( $address );
+		$key   = 'ltax_rate_' . $hash;
+
+		/*
+		 * The short-lived copy carries a generation number; the durable one does not.
+		 *
+		 * purge() moves the generation on, which puts every cached rate out of reach in one write
+		 * without having to find them -- the point being that a persistent object cache keeps
+		 * transients out of the options table, where they cannot be found at all. The durable rows
+		 * stay reachable because switching tax off must not throw away the last known rates.
+		 */
+		$cache = 'ltax_rate_' . self::generation() . '_' . $hash;
 		/*
 		 * Take whichever of the two is fresher.
 		 *
@@ -70,7 +89,7 @@ class LTAX_Rates {
 		 * started a blocking lookup on each checkout keystroke.
 		 */
 		$saved     = LTAX_Rules::is_usable_rate( get_option( $key ) ) ? get_option( $key ) : null;
-		$transient = get_transient( $key );
+		$transient = get_transient( $cache );
 
 		if ( LTAX_Rules::is_usable_rate( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
 			$saved = $transient;
@@ -105,15 +124,21 @@ class LTAX_Rates {
 		}
 
 		/*
-		 * The per-minute cap that used to sit here has gone.
+		 * There is no per-visitor cap, and there is no site-wide one either. Both have been tried
+		 * here and both mis-priced.
 		 *
-		 * Exceeding it fell through to the base rate, so anyone who burned it -- their own
-		 * requests were enough -- was handed a discount on their own order. A cap that mis-prices
-		 * is worse than no cap. Repeat lookups of one address are still held off by the per-address
-		 * wait below, and a real outage is held off by the breaker.
+		 * The site-wide one let whoever burned it put every other customer on the base rate. The
+		 * per-visitor one could not be keyed on anything the visitor does not control, and it spent
+		 * a token on every *decision* rather than every lookup -- so a signed-in customer typing
+		 * their street, with their city and ZIP already filled in, reached the limit inside a minute
+		 * and was charged 7.25% instead of their own rate.
+		 *
+		 * A cap that mis-prices is worse than no cap, because a failed lookup charges less than
+		 * almost every real California rate: anything that can manufacture a failure is a discount.
+		 * What bounds the traffic instead costs nobody their price -- one address is asked about
+		 * once per RETRY_AFTER, and a service that is genuinely failing stops being called at all.
 		 */
-		$limited = ! self::visitor_may_look_up();
-		$waiting = $limited || (bool) get_transient( $key . '_wait' ) || self::service_is_down();
+		$waiting = (bool) get_transient( $cache . '_wait' ) || self::service_is_down();
 		$outcome = $waiting ? array( 'found' => null, 'fail' => LTAX_Rules::FAIL_NONE ) : self::ask( $address );
 		$found   = $outcome['found'];
 
@@ -124,8 +149,7 @@ class LTAX_Rates {
 				self::remember( $key, $found );
 			} else {
 				// Expires on its own, so an unbounded number of addresses cannot fill wp_options.
-				set_transient( $key, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
-				self::index( $key );
+				set_transient( $cache, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
 			}
 
 			self::note_success();
@@ -151,11 +175,11 @@ class LTAX_Rates {
 		 * fallback rate for the whole session, even after the service recovered.
 		 */
 		if ( ! $waiting ) {
-			set_transient( $key . '_wait', 1, self::RETRY_AFTER );
+			set_transient( $cache . '_wait', 1, self::RETRY_AFTER );
 		}
 
 		if ( ! LTAX_Rules::is_usable_rate( $saved ) ) {
-			return self::base( $limited ? 'rate_limited' : 'lookup_failed' );
+			return self::base( 'lookup_failed' );
 		}
 
 		/*
@@ -166,6 +190,58 @@ class LTAX_Rates {
 		return $saved_time >= self::quarter_start()
 			? self::result( $saved, 'saved', 'lookup_failed' )
 			: self::result( $saved, 'cache_stale', 'stale_rate' );
+	}
+
+	/**
+	 * Ask the state about this address now, whatever has been skipped before it.
+	 *
+	 * For the one moment that matters: an order being placed. Everywhere else a lookup can be
+	 * skipped -- there is a wait after a refused address and a pause after an outage -- and the
+	 * last known or the statewide base rate is used instead. That is what has made every guard in
+	 * this file turn into a pricing lever, because the base rate is lower than almost every real
+	 * California rate, so manufacturing a failure is a discount.
+	 *
+	 * This takes the payoff away. Whatever happened while the customer was typing, the rate going
+	 * onto the order is the answer to one more question, asked now. It is one request per order
+	 * rather than one per keystroke, so it cannot be used to make the service fail in the first
+	 * place -- and renewals deliberately do not use it, because a batch run through a real outage
+	 * is exactly what the pause is for.
+	 *
+	 * @param array $address country, state, street, city, postcode.
+	 * @return bool Whether a rate was found and kept.
+	 */
+	public static function refresh( $address ) {
+		if ( 'california' !== LTAX_Rules::classify( $address ) ) {
+			return false;
+		}
+
+		$outcome = self::ask( $address );
+
+		if ( ! $outcome['found'] ) {
+			if ( LTAX_Rules::FAIL_TRANSPORT === $outcome['fail'] ) {
+				self::note_failure();
+			}
+
+			return false;
+		}
+
+		$found         = $outcome['found'];
+		$found['time'] = time();
+
+		self::remember( 'ltax_rate_' . self::address_hash( $address ), $found );
+		self::note_success();
+
+		return true;
+	}
+
+	/**
+	 * The hash an address's rate is stored under. Only this is kept, never the address.
+	 *
+	 * @param array $address Address.
+	 * @return string
+	 */
+	private static function address_hash( $address ) {
+		return md5( strtolower( LTAX_Rules::tidy( $address['street'] ) . '|' . LTAX_Rules::tidy( $address['city'] ) . '|' . substr( LTAX_Rules::tidy( $address['postcode'] ), 0, 5 ) ) );
 	}
 
 	/**
@@ -263,37 +339,24 @@ class LTAX_Rates {
 	 * @return bool
 	 */
 	private static function service_is_down() {
-		return (bool) get_transient( 'ltax_lookup_down' );
-	}
-
-	/**
-	 * Whether this visitor may start another lookup.
-	 *
-	 * Exceeding it does not touch anything global: the visitor gets the base rate with a
-	 * `rate_limited` flag on their own order, and every other customer is priced normally.
-	 *
-	 * @return bool
-	 */
-	private static function visitor_may_look_up() {
-		/*
-		 * The cap exists to bound one anonymous visitor, not our own batch work. Cron and WP-CLI
-		 * have no visitor at all, so every renewal in a run would otherwise share a single bucket
-		 * and everything past the twentieth would be priced at the base rate.
-		 */
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
-			return true;
-		}
-
-		$bucket = 'ltax_seen_' . md5( self::visitor_key() . '|' . gmdate( 'YmdHi' ) );
-		$count  = (int) get_transient( $bucket );
-
-		if ( $count >= self::LOOKUPS_PER_VISITOR ) {
+		if ( ! get_transient( 'ltax_lookup_down' ) ) {
 			return false;
 		}
 
-		set_transient( $bucket, $count + 1, 2 * MINUTE_IN_SECONDS );
+		/*
+		 * Let one request through every PROBE_EVERY while it is paused.
+		 *
+		 * The pause is the window in which a California address with no rate on file is charged the
+		 * base rate, so how long it outlives the outage is the thing worth shrinking. Probing finds
+		 * the service again within a minute instead of whenever the pause happens to expire.
+		 */
+		if ( get_transient( 'ltax_lookup_probe' ) ) {
+			return true;
+		}
 
-		return true;
+		set_transient( 'ltax_lookup_probe', 1, self::PROBE_EVERY );
+
+		return false;
 	}
 
 	/**
@@ -306,76 +369,49 @@ class LTAX_Rates {
 	 * @return void
 	 */
 	private static function remember( $key, $found ) {
-		if ( self::saved_time( $found ) <= self::saved_time( get_option( $key ) ) ) {
+		$have = get_option( $key );
+
+		/*
+		 * A row that cannot be used never blocks the write. Comparing timestamps alone meant a
+		 * half-written row carrying a newer time kept the good rate out for good: never used,
+		 * because is_usable_rate() rejects it, and never replaced.
+		 */
+		if ( LTAX_Rules::is_usable_rate( $have ) && self::saved_time( $found ) <= self::saved_time( $have ) ) {
 			return;
 		}
 
 		update_option( $key, $found, false );
-		self::index( $key );
 	}
 
 	/**
-	 * Note that a rate has been written under this key.
+	 * The generation that short-lived cached rates are keyed under.
 	 *
-	 * purge() used to find its rows by scanning wp_options. With a persistent object cache
-	 * installed transients never reach that table, so the scan matched nothing and `off` reported
-	 * clearing everything while every cached rate survived. Keeping the keys means they can be
-	 * deleted by name, which works either way.
-	 *
-	 * @param string $key Address key.
-	 * @return void
+	 * @return int
 	 */
-	private static function index( $key ) {
-		$keys = get_option( self::INDEX );
-		$keys = is_array( $keys ) ? $keys : array();
-
-		if ( in_array( $key, $keys, true ) ) {
-			return;
-		}
-
-		$keys[] = $key;
-
-		update_option( self::INDEX, array_slice( $keys, -500 ), false );
+	private static function generation() {
+		return (int) get_option( self::GENERATION, 0 );
 	}
 
 	/**
-	 * Who is asking, as far as we can tell.
+	 * Count one failure to reach the service, and pause lookups once enough have run together.
 	 *
-	 * @return string
-	 */
-	private static function visitor_key() {
-		$who = class_exists( 'WC_Geolocation' ) ? (string) WC_Geolocation::get_ip_address() : '';
-
-		if ( '' === $who ) {
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated -- Hashed, never printed.
-			$who = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : 'unknown';
-		}
-
-		return md5( $who );
-	}
-
-	/**
-	 * Record a failing source, and trip the breaker once enough distinct ones have failed.
-	 *
-	 * Distinct visitors, not attempts and not addresses. One visitor can invent any number of
-	 * addresses, and their own volume is what makes the service throttle or slow in the first
-	 * place -- so neither count stops one person re-pricing the whole store. Several different
-	 * visitors failing at once is what means the service is genuinely down.
+	 * Only transport failures get here, so an address the service will not match cannot move this
+	 * however many times it is tried.
 	 *
 	 * @return void
 	 */
 	private static function note_failure() {
-		$failed = get_transient( 'ltax_lookup_failures' );
-		$failed = is_array( $failed ) ? $failed : array();
+		$failures = (int) get_transient( 'ltax_lookup_failures' ) + 1;
 
-		$failed[] = self::visitor_key();
-		$failed   = array_slice( array_values( array_unique( $failed ) ), -20 );
+		set_transient( 'ltax_lookup_failures', $failures, self::RETRY_AFTER );
 
-		set_transient( 'ltax_lookup_failures', $failed, self::RETRY_AFTER );
-
-		if ( LTAX_Rules::breaker_should_trip( $failed, self::FAILURES_BEFORE_DOWN ) ) {
+		if ( LTAX_Rules::breaker_should_trip( $failures, self::FAILURES_BEFORE_DOWN ) ) {
 			set_transient( 'ltax_lookup_down', 1, self::RETRY_AFTER );
-			wc_get_logger()->warning( sprintf( 'Rate lookups paused: %d different visitors failed to reach the state service.', count( $failed ) ), array( 'source' => 'lytrod-tax' ) );
+
+			// Hold the first probe off for a full PROBE_EVERY, or the next request straight after
+			// the breaker trips is the probe and the pause never actually pauses anything.
+			set_transient( 'ltax_lookup_probe', 1, self::PROBE_EVERY );
+			wc_get_logger()->warning( sprintf( 'Rate lookups paused: %d attempts in a row could not reach the state service.', $failures ), array( 'source' => 'lytrod-tax' ) );
 		}
 	}
 
@@ -387,6 +423,7 @@ class LTAX_Rates {
 	private static function note_success() {
 		delete_transient( 'ltax_lookup_failures' );
 		delete_transient( 'ltax_lookup_down' );
+		delete_transient( 'ltax_lookup_probe' );
 	}
 
 
@@ -404,6 +441,20 @@ class LTAX_Rates {
 	public static function purge( $include_saved = false ) {
 		global $wpdb;
 
+		/*
+		 * Move the generation on first.
+		 *
+		 * Every short-lived rate is keyed under it, so one write puts all of them out of reach at
+		 * once -- including the ones a persistent object cache holds, which never reach the options
+		 * table and so cannot be found by the sweep below at all. They expire on their own.
+		 *
+		 * This replaces a list of written keys kept in an option. That list was read, modified and
+		 * written on the checkout path for every new address, by anyone, signed in or not: two
+		 * checkouts at once lost each other's entries, and it kept only the newest 500 in
+		 * first-written order, so a key used every day aged out behind addresses typed once.
+		 */
+		update_option( self::GENERATION, self::generation() + 1, true );
+
 		$patterns = array( '_transient_ltax_rate\_%', '_transient_timeout_ltax_rate\_%' );
 
 		if ( $include_saved ) {
@@ -412,26 +463,7 @@ class LTAX_Rates {
 
 		$removed = 0;
 
-		// By name first: this is the only part that works behind a persistent object cache.
-		$keys = get_option( self::INDEX );
-
-		foreach ( is_array( $keys ) ? $keys : array() as $key ) {
-			if ( get_transient( $key ) ) {
-				delete_transient( $key );
-				++$removed;
-			}
-
-			if ( $include_saved && get_option( $key ) ) {
-				delete_option( $key );
-				++$removed;
-			}
-		}
-
-		if ( $include_saved ) {
-			delete_option( self::INDEX );
-		}
-
-		// And a sweep of the table, for anything written before the index existed.
+		// A sweep of the table as well, so the rows go rather than sitting until they expire.
 		foreach ( $patterns as $pattern ) {
 			$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $pattern ) );
 
