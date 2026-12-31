@@ -58,6 +58,10 @@ class LTAX_Renewals {
 			return $details;
 		}
 
+		if ( ! LTAX_Calculator::has_taxable_items( $subscription ) ) {
+			return null;
+		}
+
 		$source  = self::address_source( $subscription );
 		$address = $source ? LTAX_Calculator::address_of( $source ) : null;
 		$where   = $address ? LTAX_Rules::classify( $address ) : 'unknown';

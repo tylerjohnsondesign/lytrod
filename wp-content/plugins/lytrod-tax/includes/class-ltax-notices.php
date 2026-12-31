@@ -32,6 +32,11 @@ class LTAX_Notices {
 				continue;
 			}
 
+			// Neither notice applies to someone who only has products that are not taxed.
+			if ( ! LTAX_Calculator::has_taxable_items( $subscription ) ) {
+				continue;
+			}
+
 			$source = LTAX_Renewals::address_source( $subscription );
 			$where  = $source ? LTAX_Rules::classify( LTAX_Calculator::address_of( $source ) ) : 'unknown';
 

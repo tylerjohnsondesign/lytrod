@@ -122,7 +122,7 @@ class LTAX_Calculator {
 			$order->delete_meta_data( $key );
 		}
 
-		if ( self::is_too_old( $order ) || $order->get_total() <= 0 ) {
+		if ( self::is_too_old( $order ) || $order->get_total() <= 0 || ! self::has_taxable_items( $order ) ) {
 			return;
 		}
 
@@ -219,5 +219,21 @@ class LTAX_Calculator {
 				'compound' => 'no',
 			),
 		);
+	}
+
+	/**
+	 * Whether anything on an order or subscription can be taxed. Success Plans may not be.
+	 *
+	 * @param WC_Abstract_Order $order Order or subscription.
+	 * @return bool
+	 */
+	public static function has_taxable_items( $order ) {
+		foreach ( $order->get_items( array( 'line_item', 'fee' ) ) as $item ) {
+			if ( 'taxable' === $item->get_tax_status() ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

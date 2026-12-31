@@ -104,4 +104,53 @@ class LTAX_CLI {
 
 		WP_CLI::success( sprintf( '%d sent, %d skipped or failed.', $sent, count( $recipients ) - $sent ) );
 	}
+
+	/**
+	 * Start charging California sales tax.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--permit-confirmed]
+	 * : Required. Confirms Lytrod holds a California seller's permit.
+	 *
+	 * [--tax-success-plans]
+	 * : Tax the Success Plans too.
+	 */
+	public function on( $args, $assoc_args ) {
+		if ( empty( $assoc_args['permit-confirmed'] ) ) {
+			WP_CLI::error( "Collecting sales tax needs a California seller's permit. Once Lytrod has confirmed it holds one, run this again with --permit-confirmed." );
+		}
+
+		LTAX_Settings::turn_on( ! empty( $assoc_args['tax-success-plans'] ) );
+		$this->status();
+	}
+
+	/**
+	 * Stop charging California sales tax and restore the store's own settings.
+	 */
+	public function off() {
+		LTAX_Settings::turn_off();
+		$this->status();
+	}
+
+	/**
+	 * Show whether tax is being charged, and on what.
+	 */
+	public function status() {
+		if ( LTAX_Settings::is_on() ) {
+			WP_CLI::log( 'California sales tax: ON' );
+		} elseif ( 'yes' === get_option( LTAX_Settings::SWITCH_OPTION ) ) {
+			WP_CLI::log( 'California sales tax: switched on, starts ' . LTAX_Settings::start_date() );
+		} else {
+			WP_CLI::log( 'California sales tax: OFF' );
+		}
+
+		foreach ( LTAX_Settings::SUCCESS_PLANS as $id ) {
+			$product = wc_get_product( $id );
+
+			if ( $product ) {
+				WP_CLI::log( sprintf( '  %s: %s', wp_strip_all_tags( $product->get_name() ), 'taxable' === $product->get_tax_status() ? 'taxed' : 'not taxed' ) );
+			}
+		}
+	}
 }
