@@ -40,6 +40,11 @@ class LTAX_Rates {
 	 */
 	const LOOKUPS_PER_VISITOR = 20;
 
+	/**
+	 * Where the address keys that have been written are listed.
+	 */
+	const INDEX = 'ltax_rate_index';
+
 
 	/**
 	 * The rate for a California address. Always returns one.
@@ -120,6 +125,7 @@ class LTAX_Rates {
 			} else {
 				// Expires on its own, so an unbounded number of addresses cannot fill wp_options.
 				set_transient( $key, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
+				self::index( $key );
 			}
 
 			self::note_success();
@@ -305,6 +311,31 @@ class LTAX_Rates {
 		}
 
 		update_option( $key, $found, false );
+		self::index( $key );
+	}
+
+	/**
+	 * Note that a rate has been written under this key.
+	 *
+	 * purge() used to find its rows by scanning wp_options. With a persistent object cache
+	 * installed transients never reach that table, so the scan matched nothing and `off` reported
+	 * clearing everything while every cached rate survived. Keeping the keys means they can be
+	 * deleted by name, which works either way.
+	 *
+	 * @param string $key Address key.
+	 * @return void
+	 */
+	private static function index( $key ) {
+		$keys = get_option( self::INDEX );
+		$keys = is_array( $keys ) ? $keys : array();
+
+		if ( in_array( $key, $keys, true ) ) {
+			return;
+		}
+
+		$keys[] = $key;
+
+		update_option( self::INDEX, array_slice( $keys, -500 ), false );
 	}
 
 	/**
@@ -381,6 +412,26 @@ class LTAX_Rates {
 
 		$removed = 0;
 
+		// By name first: this is the only part that works behind a persistent object cache.
+		$keys = get_option( self::INDEX );
+
+		foreach ( is_array( $keys ) ? $keys : array() as $key ) {
+			if ( get_transient( $key ) ) {
+				delete_transient( $key );
+				++$removed;
+			}
+
+			if ( $include_saved && get_option( $key ) ) {
+				delete_option( $key );
+				++$removed;
+			}
+		}
+
+		if ( $include_saved ) {
+			delete_option( self::INDEX );
+		}
+
+		// And a sweep of the table, for anything written before the index existed.
 		foreach ( $patterns as $pattern ) {
 			$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $pattern ) );
 

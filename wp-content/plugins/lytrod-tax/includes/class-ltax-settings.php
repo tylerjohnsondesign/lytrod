@@ -53,7 +53,7 @@ class LTAX_Settings {
 	 *
 	 * @var bool
 	 */
-	private static $reading_raw = false;
+	private static $reading_raw = '';
 
 	/**
 	 * Read what is actually in the database, not what the pin would answer.
@@ -62,11 +62,18 @@ class LTAX_Settings {
 	 * @return mixed
 	 */
 	public static function raw_option( $option ) {
-		self::$reading_raw = true;
-		$value             = get_option( $option );
-		self::$reading_raw = false;
+		$previous = self::$reading_raw;
 
-		return $value;
+		// Named rather than boolean, so reading one pinned option does not switch off the other
+		// three for anything that runs during the same call. finally, so a throw cannot leave the
+		// pin permanently off.
+		self::$reading_raw = (string) $option;
+
+		try {
+			return get_option( $option );
+		} finally {
+			self::$reading_raw = $previous;
+		}
 	}
 
 	public static function init() {
@@ -74,7 +81,7 @@ class LTAX_Settings {
 			add_filter(
 				'pre_option_' . $option,
 				static function ( $current ) use ( $value ) {
-					return ( ! self::$reading_raw && self::is_on() ) ? $value : $current;
+					return ( self::$reading_raw !== $option && self::is_on() ) ? $value : $current;
 				}
 			);
 
@@ -173,7 +180,19 @@ class LTAX_Settings {
 
 		if ( is_array( $settings ) ) {
 			foreach ( $settings as $option => $value ) {
-				if ( array_key_exists( $option, self::PINNED ) && get_option( $option ) !== $value ) {
+				if ( ! array_key_exists( $option, self::PINNED ) ) {
+					continue;
+				}
+
+				/*
+				 * Put back only what the pin itself left behind.
+				 *
+				 * is_on() needs the start date as well as the switch, so between `on` and that
+				 * date nothing is pinned and staff can still change these deliberately. Restoring
+				 * the snapshot unconditionally would quietly undo that. Only a value that now
+				 * reads as the pinned constant can have come from the pin.
+				 */
+				if ( self::raw_option( $option ) === self::PINNED[ $option ] && $value !== self::PINNED[ $option ] ) {
 					update_option( $option, $value );
 				}
 			}

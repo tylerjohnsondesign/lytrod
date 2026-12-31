@@ -147,9 +147,18 @@ class LTAX_Calculator {
 			return;
 		}
 
-		if ( $order instanceof WC_Order ) {
-			self::record( $order );
+		/*
+		 * One Recalculate reaches this twice: wc_save_order_items() runs calculate_totals() of its
+		 * own before TaxesController calls calculate_taxes(). Only the second pass has been
+		 * through remember_order(), so only it knows the address the admin screen asked for -- the
+		 * first would look up and persist the order's stored address instead, a second blocking
+		 * call for a rate that is then overwritten.
+		 */
+		if ( ! $order instanceof WC_Order || ! isset( self::$used_address[ $order->get_id() ] ) ) {
+			return;
 		}
+
+		self::record( $order );
 	}
 
 	public static function forget_order() {

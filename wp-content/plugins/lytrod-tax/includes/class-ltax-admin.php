@@ -103,9 +103,9 @@ class LTAX_Admin {
 
 		if ( '' !== $rate ) {
 			$sources = array(
-				'state' => __( 'State rate lookup', 'lytrod-tax' ),
-				'saved' => __( 'Last rate found for this address', 'lytrod-tax' ),
-				'base'  => __( 'Statewide base rate', 'lytrod-tax' ),
+				'state'       => __( 'State rate lookup', 'lytrod-tax' ),
+				'saved'       => __( 'Last rate found for this address', 'lytrod-tax' ),
+				'base'        => __( 'Statewide base rate', 'lytrod-tax' ),
 				'cache_stale' => __( 'Rate on file from a previous quarter', 'lytrod-tax' ),
 			);
 			$source  = $order->get_meta( '_ltax_source' );

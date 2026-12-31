@@ -139,8 +139,8 @@ class LTAX_CLI {
 
 		$sent = 0;
 
-		foreach ( $recipients as $customer ) {
-			$sent += LTAX_Notices::send( $type, $customer ) ? 1 : 0;
+		foreach ( $recipients as $recipient ) {
+			$sent += LTAX_Notices::send( $type, $recipient ) ? 1 : 0;
 		}
 
 		WP_CLI::success( sprintf( '%d sent, %d skipped or failed.', $sent, count( $recipients ) - $sent ) );
