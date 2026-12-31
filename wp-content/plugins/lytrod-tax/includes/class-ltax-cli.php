@@ -76,7 +76,10 @@ class LTAX_CLI {
 	 * : Only this customer.
 	 *
 	 * [--send]
-	 * : Send the emails. Without it, nothing is sent.
+	 * : Send the emails. Without it, nothing is sent. Refused if this site cannot deliver mail.
+	 *
+	 * [--clear-markers]
+	 * : Forget who has already had this notice, so it can be sent again. Sends nothing.
 	 */
 	public function notice( $args, $assoc_args ) {
 		$type       = $args[0];
@@ -84,6 +87,12 @@ class LTAX_CLI {
 
 		if ( isset( $assoc_args['customer'] ) ) {
 			$recipients = array_intersect_key( $recipients, array( (int) $assoc_args['customer'] => 1 ) );
+		}
+
+		if ( ! empty( $assoc_args['clear-markers'] ) ) {
+			$cleared = LTAX_Notices::clear_markers( $type );
+			WP_CLI::success( sprintf( '%d customer(s) can receive the %s notice again.', $cleared, $type ) );
+			return;
 		}
 
 		if ( empty( $assoc_args['send'] ) ) {
@@ -94,6 +103,16 @@ class LTAX_CLI {
 
 		if ( ! LTAX_Settings::is_on() ) {
 			WP_CLI::error( 'Sales tax is off, so these emails would be wrong. Nothing was sent.' );
+		}
+
+		/*
+		 * Stop before marking anyone. Sending into a site whose wp_mail() has been replaced
+		 * reports success, delivers nothing, and leaves every customer recorded as notified.
+		 */
+		$blocked = LTAX_Notices::mail_is_blocked();
+
+		if ( '' !== $blocked ) {
+			WP_CLI::error( sprintf( 'This site cannot send mail: %s. Nothing was sent and nobody was marked.', $blocked ) );
 		}
 
 		$sent = 0;

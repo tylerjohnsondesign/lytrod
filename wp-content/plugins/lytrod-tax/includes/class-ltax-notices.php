@@ -83,6 +83,21 @@ class LTAX_Notices {
 		);
 		$message = function_exists( 'lytrod_emails_wrap' ) ? lytrod_emails_wrap( $html, $args ) : $mailer->wrap_message( $copy['subject'], $html );
 
+		/*
+		 * Refuse rather than record a send that cannot have happened.
+		 *
+		 * wp_mail() is a pluggable function. A plugin that replaces it -- disable-emails is active
+		 * on this install -- can return true without delivering anything, and WC_Emails::send()
+		 * passes that boolean straight back. Marking the customer on a truthy return would then
+		 * stamp everyone as notified, and the guard at the top of this method would block the real
+		 * send for good.
+		 */
+		$blocked = self::mail_is_blocked();
+
+		if ( '' !== $blocked ) {
+			return false;
+		}
+
 		if ( ! $mailer->send( $customer['email'], $copy['subject'], $message ) ) {
 			return false;
 		}
@@ -90,6 +105,58 @@ class LTAX_Notices {
 		update_user_meta( $customer['id'], self::marker( $type ), current_time( 'mysql' ) );
 
 		return true;
+	}
+
+	/**
+	 * Why mail cannot leave this site, or '' when it can.
+	 *
+	 * Detected generically: if wp_mail() is declared anywhere other than core's pluggable.php,
+	 * something has replaced it. That catches disable-emails and anything like it without naming
+	 * plugins one by one. The pre_wp_mail short-circuit is checked too.
+	 *
+	 * @return string Reason, or '' when mail is deliverable.
+	 */
+	public static function mail_is_blocked() {
+		if ( has_filter( 'pre_wp_mail' ) ) {
+			return __( 'a plugin is short-circuiting wp_mail() via pre_wp_mail', 'lytrod-tax' );
+		}
+
+		try {
+			$declared = wp_normalize_path( ( new ReflectionFunction( 'wp_mail' ) )->getFileName() );
+		} catch ( ReflectionException $e ) {
+			return '';
+		}
+
+		if ( false !== strpos( $declared, 'wp-includes/pluggable.php' ) ) {
+			return '';
+		}
+
+		/* translators: %s: path to the file that redefines wp_mail(). */
+		return sprintf( __( 'wp_mail() has been replaced by %s', 'lytrod-tax' ), $declared );
+	}
+
+	/**
+	 * Forget that a notice was sent, so it can be sent again.
+	 *
+	 * Needed because a run against a site that could not actually send would otherwise leave
+	 * customers permanently marked, with no way back except editing user meta by hand.
+	 *
+	 * @param string $type tax or address.
+	 * @return int Number of customers cleared.
+	 */
+	public static function clear_markers( $type ) {
+		$users = get_users(
+			array(
+				'meta_key' => self::marker( $type ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'fields'   => 'ID',
+			)
+		);
+
+		foreach ( $users as $user_id ) {
+			delete_user_meta( $user_id, self::marker( $type ) );
+		}
+
+		return count( $users );
 	}
 
 	private static function marker( $type ) {
