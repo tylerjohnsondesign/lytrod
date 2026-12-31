@@ -138,7 +138,8 @@ class LTAX_Calculator {
 			return;
 		}
 
-		$rate = LTAX_Rates::for_address( $address );
+		// Going onto an order, so this one is worth keeping.
+		$rate = LTAX_Rates::for_address( $address, true );
 
 		$order->update_meta_data( '_ltax_rate', $rate['rate'] );
 		$order->update_meta_data( '_ltax_area', $rate['area'] );

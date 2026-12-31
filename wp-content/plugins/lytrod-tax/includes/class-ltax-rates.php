@@ -27,12 +27,25 @@ class LTAX_Rates {
 	const RETRY_AFTER = 5 * MINUTE_IN_SECONDS;
 
 	/**
+	 * Consecutive failures before the service is treated as down for everyone.
+	 */
+	const FAILURES_BEFORE_DOWN = 3;
+
+	/**
+	 * Most new lookups started in one minute, across the whole site.
+	 */
+	const LOOKUPS_PER_MINUTE = 30;
+
+	/**
 	 * The rate for a California address. Always returns one.
 	 *
 	 * @param array $address country, state, street, city, postcode.
-	 * @return array rate, area, tac, source (state, saved or base) and flag.
+	 * @param bool  $persist  Keep this rate permanently. True only when it is going onto an order;
+	 *                        an address merely typed into checkout gets a transient instead, so a
+	 *                        visitor cannot leave a row behind for every address they invent.
+	 * @return array rate, area, tac, source (state, saved, cache_stale or base) and flag.
 	 */
-	public static function for_address( $address ) {
+	public static function for_address( $address, $persist = false ) {
 		if ( 'california' !== LTAX_Rules::classify( $address ) ) {
 			return self::base( 'incomplete_address' );
 		}
@@ -40,6 +53,10 @@ class LTAX_Rates {
 		// Only a hash of the address is stored, never the address.
 		$key   = 'ltax_rate_' . md5( strtolower( preg_replace( '/\s+/', ' ', trim( $address['street'] ) . '|' . trim( $address['city'] ) . '|' . substr( trim( $address['postcode'] ), 0, 5 ) ) ) );
 		$saved = get_option( $key );
+
+		if ( ! is_array( $saved ) ) {
+			$saved = get_transient( $key );
+		}
 
 		/*
 		 * A saved rate is only good until the next quarter.
@@ -56,15 +73,39 @@ class LTAX_Rates {
 			return self::result( $saved, 'state', $saved['flag'] );
 		}
 
-		$found = get_transient( $key . '_wait' ) ? null : self::ask( $address );
+		$waiting = (bool) get_transient( $key . '_wait' ) || self::service_is_down() || ! self::may_start_lookup();
+		$found   = $waiting ? null : self::ask( $address );
 
 		if ( $found ) {
-			update_option( $key, $found + array( 'time' => time() ), false );
+			$found['time'] = time();
+
+			if ( $persist ) {
+				update_option( $key, $found, false );
+			} else {
+				// Expires on its own, so an unbounded number of addresses cannot fill wp_options.
+				set_transient( $key, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
+			}
+
+			self::note_success();
 
 			return self::result( $found, 'state', $found['flag'] );
 		}
 
-		set_transient( $key . '_wait', 1, self::RETRY_AFTER );
+		if ( ! $waiting ) {
+			self::note_failure();
+		}
+
+		/*
+		 * Only start the clock on an attempt that actually happened.
+		 *
+		 * Arming it unconditionally pushed the window five minutes further out every time the
+		 * lookup was skipped -- and update_order_review fires on every checkout field change, so a
+		 * customer filling in the form kept their own window open indefinitely and stayed on the
+		 * fallback rate for the whole session, even after the service recovered.
+		 */
+		if ( ! $waiting ) {
+			set_transient( $key . '_wait', 1, self::RETRY_AFTER );
+		}
 
 		if ( ! is_array( $saved ) ) {
 			return self::base( 'lookup_failed' );
@@ -114,7 +155,7 @@ class LTAX_Rates {
 		$response = wp_remote_get(
 			$url,
 			array(
-				'timeout'    => 5,
+				'timeout'    => 3,
 				// WordPress would otherwise send the store's address in this header.
 				'user-agent' => 'Sales tax rate lookup',
 			)
@@ -130,6 +171,82 @@ class LTAX_Rates {
 		}
 
 		return $found;
+	}
+
+	/**
+	 * Whether the service is currently considered down for everyone.
+	 *
+	 * The per-address wait only protects against one bad address. During a real outage every
+	 * address is a new hash, so without this a visitor typing into checkout could start one
+	 * five-second request after another indefinitely.
+	 *
+	 * @return bool
+	 */
+	private static function service_is_down() {
+		return (bool) get_transient( 'ltax_lookup_down' );
+	}
+
+	/**
+	 * Count a failure, and trip the breaker once there have been enough in a row.
+	 *
+	 * @return void
+	 */
+	private static function note_failure() {
+		$streak = (int) get_transient( 'ltax_lookup_failures' ) + 1;
+
+		set_transient( 'ltax_lookup_failures', $streak, self::RETRY_AFTER );
+
+		if ( $streak >= self::FAILURES_BEFORE_DOWN ) {
+			set_transient( 'ltax_lookup_down', 1, self::RETRY_AFTER );
+			wc_get_logger()->warning( 'Rate lookups paused: the state service failed ' . $streak . ' times in a row.', array( 'source' => 'lytrod-tax' ) );
+		}
+	}
+
+	/**
+	 * Clear the failure streak after a lookup works.
+	 *
+	 * @return void
+	 */
+	private static function note_success() {
+		delete_transient( 'ltax_lookup_failures' );
+		delete_transient( 'ltax_lookup_down' );
+	}
+
+	/**
+	 * Whether another new lookup may start this minute.
+	 *
+	 * Caps outbound traffic whoever is driving it. A visitor can reach this through
+	 * ?wc-ajax=update_order_review without logging in, and each uncached address costs a
+	 * blocking request.
+	 *
+	 * @return bool
+	 */
+	private static function may_start_lookup() {
+		$window = 'ltax_lookups_' . gmdate( 'YmdHi' );
+		$count  = (int) get_transient( $window );
+
+		if ( $count >= self::LOOKUPS_PER_MINUTE ) {
+			return false;
+		}
+
+		set_transient( $window, $count + 1, 2 * MINUTE_IN_SECONDS );
+
+		return true;
+	}
+
+	/**
+	 * Forget every saved rate. Called when the tax is switched off.
+	 *
+	 * @return int Rows removed.
+	 */
+	public static function purge() {
+		global $wpdb;
+
+		$options = (int) $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'ltax_rate\\_%' OR option_name LIKE '_transient_ltax_rate\\_%' OR option_name LIKE '_transient_timeout_ltax_rate\\_%'" );
+
+		wp_cache_flush();
+
+		return $options;
 	}
 
 	private static function base( $flag ) {

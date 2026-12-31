@@ -54,7 +54,7 @@ class LTAX_CLI {
 			return;
 		}
 
-		$rate = LTAX_Rates::for_address( $address );
+		$rate = LTAX_Rates::for_address( $address, true );
 
 		WP_CLI::success( sprintf( '%s%% %s (source: %s, flag: %s)', $rate['rate'] * 100, $rate['area'], $rate['source'], $rate['flag'] ? $rate['flag'] : 'none' ) );
 	}
