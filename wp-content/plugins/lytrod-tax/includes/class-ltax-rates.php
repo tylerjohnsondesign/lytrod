@@ -14,7 +14,10 @@ class LTAX_Rates {
 	const ENDPOINT = 'https://services.maps.cdtfa.ca.gov/api/taxrate/GetRateByAddress';
 
 	/**
-	 * How long a saved rate is used before the service is asked again.
+	 * Longest a saved rate is trusted, even inside the same quarter.
+	 *
+	 * The quarter boundary is the rule that matters -- see quarter_start() -- but a rate saved
+	 * early in a long quarter should still be refreshed occasionally.
 	 */
 	const FRESH_FOR = 30 * DAY_IN_SECONDS;
 
@@ -38,7 +41,18 @@ class LTAX_Rates {
 		$key   = 'ltax_rate_' . md5( strtolower( preg_replace( '/\s+/', ' ', trim( $address['street'] ) . '|' . trim( $address['city'] ) . '|' . substr( trim( $address['postcode'] ), 0, 5 ) ) ) );
 		$saved = get_option( $key );
 
-		if ( is_array( $saved ) && $saved['time'] > time() - self::FRESH_FOR ) {
+		/*
+		 * A saved rate is only good until the next quarter.
+		 *
+		 * California district rates change on 1 January, 1 April, 1 July and 1 October. A flat
+		 * 30-day life meant a rate looked up in March was still being charged at the end of
+		 * April -- the wrong amount, collected and then remitted. Both conditions have to hold:
+		 * same quarter, and not older than FRESH_FOR.
+		 */
+		$saved_time = is_array( $saved ) ? (int) $saved['time'] : 0;
+		$fresh      = $saved_time >= self::quarter_start() && $saved_time > time() - self::FRESH_FOR;
+
+		if ( $fresh ) {
 			return self::result( $saved, 'state', $saved['flag'] );
 		}
 
@@ -52,7 +66,33 @@ class LTAX_Rates {
 
 		set_transient( $key . '_wait', 1, self::RETRY_AFTER );
 
-		return is_array( $saved ) ? self::result( $saved, 'saved', 'lookup_failed' ) : self::base( 'lookup_failed' );
+		if ( ! is_array( $saved ) ) {
+			return self::base( 'lookup_failed' );
+		}
+
+		/*
+		 * Falling back to a saved rate. Say so in `source` rather than reporting 'state', which
+		 * made a stale rate indistinguishable from a fresh lookup on the order and kept it out of
+		 * the flagged-orders filter entirely.
+		 */
+		return $saved_time >= self::quarter_start()
+			? self::result( $saved, 'saved', 'lookup_failed' )
+			: self::result( $saved, 'cache_stale', 'stale_rate' );
+	}
+
+	/**
+	 * Midnight on the first day of the current calendar quarter, in the store's timezone.
+	 *
+	 * @return int
+	 */
+	public static function quarter_start() {
+		$timezone = function_exists( 'wp_timezone' ) ? wp_timezone() : new DateTimeZone( 'UTC' );
+		$now      = new DateTimeImmutable( 'now', $timezone );
+		$month    = (int) $now->format( 'n' );
+
+		return $now->setDate( (int) $now->format( 'Y' ), $month - ( ( $month - 1 ) % 3 ), 1 )
+			->setTime( 0, 0, 0 )
+			->getTimestamp();
 	}
 
 	/**
