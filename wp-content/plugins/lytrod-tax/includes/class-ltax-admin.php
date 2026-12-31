@@ -69,16 +69,29 @@ class LTAX_Admin {
 	}
 
 	public static function add_box() {
-		if ( current_user_can( 'edit_shop_orders' ) ) {
-			add_meta_box( 'ltax', __( 'California sales tax', 'lytrod-tax' ), array( __CLASS__, 'show_box' ), 'shop_order', 'side' );
+		if ( ! current_user_can( 'edit_shop_orders' ) ) {
+			return;
 		}
+
+		/*
+		 * Register against whichever screen is actually in use.
+		 *
+		 * Hardcoding 'shop_order' meant the box simply never appeared once High-Performance Order
+		 * Storage was on: that screen renders as 'woocommerce_page_wc-orders', and a box
+		 * registered elsewhere is never drawn. wc_get_page_screen_id() returns the right one
+		 * either way.
+		 */
+		$screen = function_exists( 'wc_get_page_screen_id' ) ? wc_get_page_screen_id( 'shop-order' ) : 'shop_order';
+
+		add_meta_box( 'ltax', __( 'California sales tax', 'lytrod-tax' ), array( __CLASS__, 'show_box' ), $screen, 'side' );
 	}
 
 	/**
 	 * @param WP_Post $post Order post.
 	 */
-	public static function show_box( $post ) {
-		$order = wc_get_order( $post->ID );
+	public static function show_box( $post_or_order ) {
+		// Legacy screens hand over a WP_Post, HPOS a WC_Order. wc_get_order() takes either.
+		$order = wc_get_order( $post_or_order );
 		$rate  = $order ? $order->get_meta( '_ltax_rate' ) : '';
 		$flag  = $order ? $order->get_meta( '_ltax_flag' ) : '';
 
