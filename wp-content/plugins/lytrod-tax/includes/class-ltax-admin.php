@@ -19,6 +19,38 @@ class LTAX_Admin {
 		add_action( 'add_meta_boxes_shop_order', array( __CLASS__, 'add_box' ) );
 		add_action( 'restrict_manage_posts', array( __CLASS__, 'show_filter' ) );
 		add_action( 'pre_get_posts', array( __CLASS__, 'apply_filter' ) );
+
+		/*
+		 * The same three, for High-Performance Order Storage. It is off on this store, but these
+		 * hooks are the only thing keeping the box and the flagged-orders filter working the day
+		 * it is switched on -- and nothing would announce their absence.
+		 */
+		add_action( 'add_meta_boxes_woocommerce_page_wc-orders', array( __CLASS__, 'add_box' ) );
+		add_action( 'woocommerce_order_list_table_restrict_manage_orders', array( __CLASS__, 'show_filter' ) );
+		add_filter( 'woocommerce_order_list_table_prepare_items_query_args', array( __CLASS__, 'filter_order_query' ) );
+	}
+
+	/**
+	 * The flagged-orders filter, for the HPOS orders list.
+	 *
+	 * @param array $args Query arguments.
+	 * @return array
+	 */
+	public static function filter_order_query( $args ) {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only filter.
+		if ( empty( $_GET[ self::FILTER ] ) ) {
+			return $args;
+		}
+
+		$meta   = isset( $args['meta_query'] ) ? (array) $args['meta_query'] : array();
+		$meta[] = array(
+			'key'     => '_ltax_flag',
+			'compare' => 'EXISTS',
+		);
+
+		$args['meta_query'] = array_filter( $meta ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+
+		return $args;
 	}
 
 	/**

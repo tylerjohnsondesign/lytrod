@@ -25,11 +25,23 @@ class LTAX_Calculator {
 	 */
 	private static $order_address = null;
 
+	/**
+	 * The address last used for an order's tax, kept by order id.
+	 *
+	 * forget_order() clears $order_address during calculate_totals(), so by the time record()
+	 * runs the order-screen override is already gone. record() reads it from here instead, or
+	 * it would write the order's stored address while a different one was actually charged.
+	 *
+	 * @var array<int, array>
+	 */
+	private static $used_address = array();
+
 	public static function init() {
-		add_filter( 'woocommerce_find_rates', array( __CLASS__, 'filter_rates' ), 99 );
+		add_filter( 'woocommerce_find_rates', array( __CLASS__, 'filter_rates' ), 99, 2 );
 
 		// WooCommerce asks for rates by city and ZIP only, so remember whose they are.
 		add_action( 'woocommerce_order_before_calculate_taxes', array( __CLASS__, 'remember_order' ), 10, 2 );
+		add_action( 'woocommerce_order_after_calculate_totals', array( __CLASS__, 'record_admin_recalculation' ), 5, 2 );
 		add_action( 'woocommerce_order_after_calculate_totals', array( __CLASS__, 'forget_order' ) );
 		add_action( 'woocommerce_before_calculate_totals', array( __CLASS__, 'forget_order' ), 0 );
 	}
@@ -38,10 +50,20 @@ class LTAX_Calculator {
 	 * Replace whatever rates WooCommerce found with the state's rate for the address.
 	 *
 	 * @param array $rates Rates found in WooCommerce's own table.
+	 * @param array $args  What WooCommerce was looking for, including the tax class.
 	 * @return array
 	 */
-	public static function filter_rates( $rates ) {
+	public static function filter_rates( $rates, $args = array() ) {
 		if ( ! LTAX_Settings::is_on() ) {
+			return $rates;
+		}
+
+		/*
+		 * Only answer for the standard class. No tax classes are defined today, so every lookup
+		 * arrives with an empty one -- but a "Zero rate" product added later would otherwise have
+		 * been given the full California rate.
+		 */
+		if ( ! empty( $args['tax_class'] ) ) {
 			return $rates;
 		}
 
@@ -80,6 +102,10 @@ class LTAX_Calculator {
 		}
 
 		self::$order_address = self::is_too_old( $order ) ? array_fill_keys( array_keys( $address ), '' ) : $address;
+
+		if ( $order->get_id() ) {
+			self::$used_address[ $order->get_id() ] = self::$order_address;
+		}
 	}
 
 	/**
@@ -95,6 +121,26 @@ class LTAX_Calculator {
 		return $created && ! wcs_is_subscription( $order ) && $created->date( 'Y-m-d' ) < LTAX_Settings::start_date();
 	}
 
+	/**
+	 * Keep the recorded rate honest when staff press Recalculate on the order screen.
+	 *
+	 * WC_AJAX::calc_line_taxes recalculates and saves without ever calling record(), so the
+	 * _ltax_* meta kept describing whatever was there before.
+	 *
+	 * @param bool              $and_taxes Whether taxes were recalculated.
+	 * @param WC_Abstract_Order $order     Order.
+	 * @return void
+	 */
+	public static function record_admin_recalculation( $and_taxes, $order ) {
+		if ( ! $and_taxes || ! wp_doing_ajax() || ! current_user_can( 'edit_shop_orders' ) ) {
+			return;
+		}
+
+		if ( $order instanceof WC_Order ) {
+			self::record( $order );
+		}
+	}
+
 	public static function forget_order() {
 		self::$order_address = null;
 	}
@@ -107,9 +153,25 @@ class LTAX_Calculator {
 	 * @param WC_Order $order Order. Saved by this call.
 	 */
 	public static function tax_order( $order ) {
+		$was = (float) $order->get_total();
+
 		$order->calculate_totals( true );
 		self::record( $order );
 		$order->save();
+
+		$now = (float) $order->get_total();
+
+		// A total moving on its own is worth a line in the order history, not a silent rewrite.
+		if ( abs( $now - $was ) >= 0.01 ) {
+			$order->add_order_note(
+				sprintf(
+					/* translators: 1: previous order total, 2: new order total. */
+					__( 'Sales tax recalculated: total changed from %1$s to %2$s.', 'lytrod-tax' ),
+					wc_price( $was ),
+					wc_price( $now )
+				)
+			);
+		}
 	}
 
 	/**
@@ -126,7 +188,9 @@ class LTAX_Calculator {
 			return;
 		}
 
-		$address = self::address_of( $order );
+		$address = isset( self::$used_address[ $order->get_id() ] )
+			? self::$used_address[ $order->get_id() ]
+			: self::address_of( $order );
 		$where   = LTAX_Rules::classify( $address );
 
 		if ( 'unknown' === $where ) {

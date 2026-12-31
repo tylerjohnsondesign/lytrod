@@ -16,11 +16,35 @@ class LTAX_Order_Pay {
 
 	const FIELDS = array( 'billing_country', 'billing_address_1', 'billing_address_2', 'billing_city', 'billing_state', 'billing_postcode' );
 
+	/**
+	 * Marks an order this page has already brought up to date, so a second view does nothing.
+	 */
+	const PREPARED = '_ltax_prepared';
+
 	public static function init() {
 		// After WooCommerce Subscriptions has sent renewals to the checkout, at 100.
 		add_action( 'template_redirect', array( __CLASS__, 'prepare' ), 101 );
 		add_action( 'woocommerce_before_pay_action', array( __CLASS__, 'block_payment' ) );
 		add_filter( 'wc_get_template', array( __CLASS__, 'use_address_form' ), 10, 3 );
+		add_filter( 'woocommerce_order_email_verification_required', array( __CLASS__, 'skip_confirmed_order' ), 10, 2 );
+	}
+
+	/**
+	 * Let a guest past the email check for the one order they have already confirmed.
+	 *
+	 * Scoped to that order, so confirming one does not silently confirm every other order
+	 * sharing the same billing address for the life of the session.
+	 *
+	 * @param bool     $required Whether WooCommerce wants verification.
+	 * @param WC_Order $order    Order.
+	 * @return bool
+	 */
+	public static function skip_confirmed_order( $required, $order ) {
+		if ( ! $required || ! $order instanceof WC_Order ) {
+			return $required;
+		}
+
+		return self::email_confirmed( $order ) ? false : $required;
 	}
 
 	/**
@@ -45,9 +69,26 @@ class LTAX_Order_Pay {
 			return;
 		}
 
-		if ( ! self::needs_address( $order ) ) {
-			LTAX_Calculator::tax_order( $order );
+		if ( self::needs_address( $order ) ) {
+			return;
 		}
+
+		/*
+		 * Only tax an order this page has not already taxed.
+		 *
+		 * tax_order() runs calculate_totals(), which restates the order total as the sum of its
+		 * line items. Doing that on every view meant anyone holding the payment link -- for a
+		 * staff-created guest order, the only credential, and it travels in an emailed URL --
+		 * could silently re-price an order whose total had been set by hand. The address can only
+		 * change here through the form above, which recalculates on its own.
+		 */
+		if ( '' !== (string) $order->get_meta( self::PREPARED, true ) ) {
+			return;
+		}
+
+		LTAX_Calculator::tax_order( $order );
+		$order->update_meta_data( self::PREPARED, current_time( 'mysql' ) );
+		$order->save_meta_data();
 	}
 
 	/**
@@ -60,11 +101,29 @@ class LTAX_Order_Pay {
 	 * @param WC_Order $order Order.
 	 */
 	private static function remember_email( $order ) {
-		if ( ! is_user_logged_in() && WC()->session ) {
-			WC()->session->set_customer_session_cookie( true );
-			WC()->customer->set_billing_email( $order->get_billing_email() );
-			WC()->customer->save();
+		if ( is_user_logged_in() || ! WC()->session ) {
+			return;
 		}
+
+		/*
+		 * Remember it against this order only.
+		 *
+		 * Setting the session customer's billing email is what WooCommerce's own guest check
+		 * compares against, so it satisfied that check for every order sharing the address, for
+		 * the life of the session cookie. WooCommerce re-asks on each load on purpose.
+		 */
+		WC()->session->set_customer_session_cookie( true );
+		WC()->session->set( 'ltax_verified_order', $order->get_id() );
+	}
+
+	/**
+	 * Whether the guest has already confirmed the email for this specific order.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	private static function email_confirmed( $order ) {
+		return WC()->session && (int) WC()->session->get( 'ltax_verified_order' ) === (int) $order->get_id();
 	}
 
 	/**
@@ -114,7 +173,9 @@ class LTAX_Order_Pay {
 	 * @return string
 	 */
 	public static function value( $order, $field ) {
-		if ( isset( $_POST[ $field ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Only redisplayed.
+		// is_string() matters: wc_clean() maps over an array and returns one, which reaches
+		// esc_attr() in the template and fatals the payment page on PHP 8.
+		if ( isset( $_POST[ $field ] ) && is_string( $_POST[ $field ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Only redisplayed.
 			return wc_clean( wp_unslash( $_POST[ $field ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		}
 

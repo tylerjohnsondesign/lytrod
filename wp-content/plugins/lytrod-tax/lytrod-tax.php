@@ -24,6 +24,19 @@ require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-checkout.php';
 require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-order-pay.php';
 require_once LTAX_PLUGIN_DIR . 'includes/class-ltax-admin.php';
 
+/*
+ * Declare where this plugin stands on High-Performance Order Storage. Without this WooCommerce
+ * lists the plugin as "unknown" on the features screen and warns against enabling HPOS.
+ */
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+		}
+	}
+);
+
 add_action(
 	'plugins_loaded',
 	function () {

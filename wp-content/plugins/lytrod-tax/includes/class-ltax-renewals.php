@@ -80,7 +80,9 @@ class LTAX_Renewals {
 			$rate = LTAX_Rates::for_address( $address );
 			$tax  = 0.0;
 
-			foreach ( $subscription->get_items() as $item ) {
+			// Fees as well as line items: the renewal taxes both, so an estimate that covered
+			// only items would under-state what the customer is about to be charged.
+			foreach ( array_merge( $subscription->get_items(), $subscription->get_items( 'fee' ) ) as $item ) {
 				if ( 'taxable' === $item->get_tax_status() ) {
 					$tax += wc_round_tax_total( (float) $item->get_total() * $rate['rate'] );
 				}
