@@ -1381,7 +1381,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/1009',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   for(let i = 0;i<data.Aerocut_X_Pro_13x19.length;i++){
 //       $('#output_aero_x_pro_13x19_output').append(`
 //       <tr>
@@ -1399,7 +1398,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/15439',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_Pro_12x18.length;i++){
 //       $('#output_aero_x_pro_12x18_output').append(`
@@ -1419,7 +1417,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/15443',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_Pro_11x17.length;i++){
 //       $('#output_aero_x_pro_11x17_output').append(`
@@ -1440,7 +1437,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/15444',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_11x17.length;i++){
 //       $('#output_aero_x_11x17_output').append(`
@@ -1462,7 +1458,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/15445',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_12x18.length;i++){
 //       $('#output_aero_x_12x18_output').append(`
@@ -1482,7 +1477,6 @@ $.ajax({
 //   url: '/wp-json/lytrod/v1/demofiles/15446',
 //   dataType: 'json'
 // }).done(function(data){
-  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_13x19.length;i++){
 //       $('#output_aero_x_13x19_output').append(`
