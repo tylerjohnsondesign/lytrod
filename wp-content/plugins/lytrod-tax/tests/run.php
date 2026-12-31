@@ -284,7 +284,7 @@ check( 'three failures in a row stop the calls', 3, WP_Stub::$requests );
 // While paused, one lookup a minute is let through, so recovery is found inside a minute rather
 // than whenever the pause happens to expire -- that window is the one where a California address
 // with nothing on file is charged 7.25%.
-delete_transient( 'ltax_lookup_probe' );
+delete_option( LTAX_Rates::PROBE );
 WP_Stub::$replies = array( sac_reply() );
 $back             = LTAX_Rates::for_address( ca_addr( '7 Any St' ), false );
 check( 'a probe is let through once the minute is up', array( 'state', 4 ), array( $back['source'], WP_Stub::$requests ) );
@@ -354,7 +354,7 @@ check( 'lookups are paused and the base rate is charged', array( LTAX_Rules::BAS
 
 $asks             = WP_Stub::$requests;
 WP_Stub::$replies = array( sac_reply() );
-check( 'an order being placed asks again anyway', true, LTAX_Rates::refresh( ca_addr() ) );
+check( 'an order being placed asks again anyway', LTAX_Rules::FAIL_NONE, LTAX_Rates::verify( ca_addr() ) );
 check( 'and that is one request, not a retry loop', $asks + 1, WP_Stub::$requests );
 
 $priced = LTAX_Rates::for_address( ca_addr(), true );
@@ -365,8 +365,94 @@ check( 'and the pause is lifted for everyone else too', false, get_transient( 'l
 // for, so refresh() is never reached from there.
 WP_Stub::reset();
 WP_Stub::$replies = array( sac_reply() );
-check( 'nothing outside California is asked about', false, LTAX_Rates::refresh( array( 'country' => 'US', 'state' => 'OR', 'street' => '1 A St', 'city' => 'Portland', 'postcode' => '97205' ) ) );
+check( 'nothing outside California is asked about', LTAX_Rules::FAIL_NONE, LTAX_Rates::verify( array( 'country' => 'US', 'state' => 'OR', 'street' => '1 A St', 'city' => 'Portland', 'postcode' => '97205' ) ) );
 check( 'and no request was made for it', 0, WP_Stub::$requests );
+
+// --- The address the state will not match ------------------------------------------------
+// R32. Billing city Oakland with ZIP 95814 passes WooCommerce's validation, which never checks
+// the two against each other. CDTFA geocodes the street and echoes back 94612, the ZIP guard
+// refuses the reply, and the order used to be priced at the statewide base rate -- lower than
+// Oakland's real rate, chosen by the person paying. verify() tells the checkout which kind of
+// failure it was, so that one can be handed back to the customer instead of priced.
+WP_Stub::reset();
+WP_Stub::$replies = array( WP_Stub::reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, CA 94612' ) ) );
+check( 'a city and ZIP that disagree are refused, not priced', LTAX_Rules::FAIL_ADDRESS, LTAX_Rates::verify( ca_addr( '1221 Oak St', 'Oakland', '95814' ) ) );
+
+WP_Stub::reset();
+WP_Stub::$replies = array( WP_Stub::reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, CA 94612' ) ) );
+$would = LTAX_Rates::for_address( ca_addr( '1221 Oak St', 'Oakland', '95814' ), false );
+check( 'and pricing it is what used to happen', array( LTAX_Rules::BASE_RATE, 'base' ), array( $would['rate'], $would['source'] ) );
+
+// The two failures are not the same thing and the checkout treats them differently: one is the
+// customer's to correct, the other is nobody's.
+WP_Stub::reset();
+WP_Stub::$replies = array( WP_Stub::reply( 400, '{"errors":[{"field":"Address"}]}' ) );
+check( 'a refused address is reported as the address', LTAX_Rules::FAIL_ADDRESS, LTAX_Rates::verify( ca_addr( '1 Nowhere Rd' ) ) );
+
+WP_Stub::reset();
+WP_Stub::$replies = array( new WP_Error( 'down', 'timed out' ) );
+check( 'the service being unreachable is reported as the service', LTAX_Rules::FAIL_TRANSPORT, LTAX_Rates::verify( ca_addr() ) );
+
+// --- The cap caps the figure shown, never the price --------------------------------------
+// Both earlier caps fell through to the base rate, so burning one was a discount. This one gives
+// up on showing a figure instead of inventing one, and the order is priced regardless.
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+$capped_at = null;
+$shown     = array();
+
+for ( $i = 1; $i <= 30 && null === $capped_at; $i++ ) {
+	$shown = LTAX_Rates::for_address( ca_addr( $i . ' Cap St' ), false, true );
+
+	if ( 'none' === $shown['source'] ) {
+		$capped_at = $i;
+	}
+}
+
+check( 'the cart stops asking for figures', true, null !== $capped_at && $capped_at <= 25 );
+check( 'and shows none rather than inventing one', array( null, 'none', 'not_estimated' ), array( $shown['rate'], $shown['source'], $shown['flag'] ) );
+
+$asks   = WP_Stub::$requests;
+$priced = LTAX_Rates::for_address( ca_addr( '99 Cap St' ), true );
+check( 'an order is still priced from a real answer', array( 0.0875, 'state' ), array( $priced['rate'], $priced['source'] ) );
+check( 'so reaching the cap costs a lookup, not a discount', $asks + 1, WP_Stub::$requests );
+
+// --- The breaker under requests that overlap ----------------------------------------------
+// Each failure takes a slot of its own, because get-then-set let every request blocked on the
+// same 3-second lookup read one value and write one answer.
+WP_Stub::reset();
+WP_Stub::$replies = array( new WP_Error( 'down', 'timed out' ) );
+
+for ( $i = 1; $i <= 6; $i++ ) {
+	LTAX_Rates::for_address( ca_addr( $i . ' Slot St' ), false );
+}
+
+$slots = 0;
+
+for ( $slot = 1; $slot <= 3; $slot++ ) {
+	$slots += (int) get_option( 'ltax_lookup_fail_' . $slot, 0 ) > 0 ? 1 : 0;
+}
+
+check( 'one slot is held per failure', 3, $slots );
+check( 'and the pause is on', true, (bool) get_transient( 'ltax_lookup_down' ) );
+
+// An address the state will not match says nothing about whether the service is up, so spending
+// the one probe a minute on it would let anyone hold the pause open for its full length.
+delete_option( LTAX_Rates::PROBE );
+WP_Stub::$replies = array( WP_Stub::reply( 400, '{"errors":[]}' ) );
+$spent = WP_Stub::$requests;
+LTAX_Rates::for_address( ca_addr( '1 Invented Rd' ), false );
+check( 'the probe is spent on the attempt', $spent + 1, WP_Stub::$requests );
+check( 'but a refused address hands it straight back', 0, (int) get_option( LTAX_Rates::PROBE, 0 ) );
+
+// --- Clearing everything -------------------------------------------------------------------
+WP_Stub::reset();
+WP_Stub::$replies = array( sac_reply() );
+LTAX_Rates::for_address( ca_addr(), true );
+$durable = saved_key();
+LTAX_Rates::purge( true );
+check( 'a full purge removes the durable rate', false, array_key_exists( $durable, WP_Stub::$options ) );
+check( 'and keeps the generation that keys the next ones', true, array_key_exists( 'ltax_rates_generation', WP_Stub::$options ) );
 
 echo "$passed passed, $failed failed\n";
 exit( $failed ? 1 : 0 );

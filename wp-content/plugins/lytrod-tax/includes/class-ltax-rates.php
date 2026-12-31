@@ -53,17 +53,40 @@ class LTAX_Rates {
 	 */
 	const GENERATION = 'ltax_rates_generation';
 
+	/**
+	 * Option holding when the recovery probe was last taken.
+	 */
+	const PROBE = 'ltax_lookup_probe';
 
 	/**
-	 * The rate for a California address. Always returns one.
+	 * Prefix of the options a failing lookup claims a slot in. One per FAILURES_BEFORE_DOWN.
+	 */
+	const FAILURES = 'ltax_lookup_fail_';
+
+	/**
+	 * Cart figures one visitor may start a lookup for in a minute.
 	 *
-	 * @param array $address country, state, street, city, postcode.
+	 * This caps what is *shown*, never what is charged: past it the cart shows no tax line and the
+	 * order is still priced from a real answer when it is placed. Who is asking is read out of
+	 * request headers and so cannot be trusted, which is exactly why it is not allowed to decide a
+	 * price.
+	 */
+	const LOOKUPS_PER_VISITOR = 20;
+
+
+	/**
+	 * The rate for a California address.
+	 *
+	 * @param array $address  country, state, street, city, postcode.
 	 * @param bool  $persist  Keep this rate permanently. True only when it is going onto an order;
 	 *                        an address merely typed into checkout gets a transient instead, so a
 	 *                        visitor cannot leave a row behind for every address they invent.
-	 * @return array rate, area, tac, source (state, saved, cache_stale or base) and flag.
+	 * @param bool  $estimate This is the figure shown in the cart, not the figure anybody is
+	 *                        charged. Only these may be given up on -- see the cap below.
+	 * @return array rate, area, tac, source (state, saved, cache_stale, base or none) and flag.
+	 *               `none` means no figure could be shown; it never means a rate of zero.
 	 */
-	public static function for_address( $address, $persist = false ) {
+	public static function for_address( $address, $persist = false, $estimate = false ) {
 		if ( 'california' !== LTAX_Rules::classify( $address ) ) {
 			return self::base( 'incomplete_address' );
 		}
@@ -81,19 +104,7 @@ class LTAX_Rates {
 		 * stay reachable because switching tax off must not throw away the last known rates.
 		 */
 		$cache = 'ltax_rate_' . self::generation() . '_' . $hash;
-		/*
-		 * Take whichever of the two is fresher.
-		 *
-		 * Reading the option first and only falling back to the transient meant a rate from last
-		 * quarter shadowed a fresh one written by the checkout path, so every returning customer
-		 * started a blocking lookup on each checkout keystroke.
-		 */
-		$saved     = LTAX_Rules::is_usable_rate( get_option( $key ) ) ? get_option( $key ) : null;
-		$transient = get_transient( $cache );
-
-		if ( LTAX_Rules::is_usable_rate( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
-			$saved = $transient;
-		}
+		$saved = self::best_known( $key, $cache );
 
 		/*
 		 * A saved rate is only good until the next quarter.
@@ -124,20 +135,25 @@ class LTAX_Rates {
 		}
 
 		/*
-		 * There is no per-visitor cap, and there is no site-wide one either. Both have been tried
-		 * here and both mis-priced.
+		 * A cap on the cart figure only, and it can never reach a price.
 		 *
-		 * The site-wide one let whoever burned it put every other customer on the base rate. The
-		 * per-visitor one could not be keyed on anything the visitor does not control, and it spent
-		 * a token on every *decision* rather than every lookup -- so a signed-in customer typing
-		 * their street, with their city and ZIP already filled in, reached the limit inside a minute
-		 * and was charged 7.25% instead of their own rate.
+		 * Two earlier caps did. A site-wide one let whoever burned it put every other customer on
+		 * the base rate; a per-visitor one spent a token on every decision rather than every
+		 * lookup, so a customer typing their street with city and ZIP already filled in hit it
+		 * inside a minute and was charged 7.25%. Both mis-priced, because a failed lookup charges
+		 * less than almost every real California rate -- so anything that can manufacture a
+		 * failure is a discount.
 		 *
-		 * A cap that mis-prices is worse than no cap, because a failed lookup charges less than
-		 * almost every real California rate: anything that can manufacture a failure is a discount.
-		 * What bounds the traffic instead costs nobody their price -- one address is asked about
-		 * once per RETRY_AFTER, and a service that is genuinely failing stops being called at all.
+		 * This one gives up on *showing a figure* instead of inventing one. The cart shows no tax
+		 * line, the customer is told it is worked out when they place the order, and the order
+		 * itself is always priced from a real answer at LTAX_Checkout::verify_address(). Forging
+		 * the identity it is keyed on -- and WooCommerce reads that out of request headers -- buys
+		 * more lookups and nothing else.
 		 */
+		if ( $estimate && ! self::visitor_may_look_up() ) {
+			return self::none();
+		}
+
 		$waiting = (bool) get_transient( $cache . '_wait' ) || self::service_is_down();
 		$outcome = $waiting ? array( 'found' => null, 'fail' => LTAX_Rules::FAIL_NONE ) : self::ask( $address );
 		$found   = $outcome['found'];
@@ -149,7 +165,7 @@ class LTAX_Rates {
 				self::remember( $key, $found );
 			} else {
 				// Expires on its own, so an unbounded number of addresses cannot fill wp_options.
-				set_transient( $cache, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
+				self::keep_briefly( $cache, $found );
 			}
 
 			self::note_success();
@@ -164,6 +180,19 @@ class LTAX_Rates {
 		 */
 		if ( ! $waiting && LTAX_Rules::FAIL_TRANSPORT === $outcome['fail'] ) {
 			self::note_failure();
+		}
+
+		/*
+		 * Hand the recovery probe back when the address was the problem.
+		 *
+		 * service_is_down() takes the probe before it can know what the answer will be, and an
+		 * address the state will not match says nothing about whether the service is up. Keeping
+		 * the token would let anyone hold the pause open for its full length by sending one
+		 * invented address a minute -- and the pause is what puts every uncached California
+		 * address on the base rate.
+		 */
+		if ( ! $waiting && LTAX_Rules::FAIL_ADDRESS === $outcome['fail'] ) {
+			self::release_probe();
 		}
 
 		/*
@@ -193,6 +222,39 @@ class LTAX_Rates {
 	}
 
 	/**
+	 * The best rate on file for an address: whichever of the two copies is fresher.
+	 *
+	 * Reading the durable row first and only falling back to the short-lived one meant a rate from
+	 * last quarter shadowed a fresh one written by the checkout path, so every returning customer
+	 * started a blocking lookup on each checkout keystroke.
+	 *
+	 * @param string $key   Durable key.
+	 * @param string $cache Short-lived key.
+	 * @return array|null
+	 */
+	private static function best_known( $key, $cache ) {
+		$saved     = LTAX_Rules::is_usable_rate( get_option( $key ) ) ? get_option( $key ) : null;
+		$transient = get_transient( $cache );
+
+		if ( LTAX_Rules::is_usable_rate( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
+			$saved = $transient;
+		}
+
+		return $saved;
+	}
+
+	/**
+	 * Keep a rate for as long as it can be trusted, and no longer than its own quarter.
+	 *
+	 * @param string $cache Short-lived key.
+	 * @param array  $found Rate.
+	 * @return void
+	 */
+	private static function keep_briefly( $cache, $found ) {
+		set_transient( $cache, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
+	}
+
+	/**
 	 * Ask the state about this address now, whatever has been skipped before it.
 	 *
 	 * For the one moment that matters: an order being placed. Everywhere else a lookup can be
@@ -201,18 +263,35 @@ class LTAX_Rates {
 	 * this file turn into a pricing lever, because the base rate is lower than almost every real
 	 * California rate, so manufacturing a failure is a discount.
 	 *
-	 * This takes the payoff away. Whatever happened while the customer was typing, the rate going
-	 * onto the order is the answer to one more question, asked now. It is one request per order
-	 * rather than one per keystroke, so it cannot be used to make the service fail in the first
-	 * place -- and renewals deliberately do not use it, because a batch run through a real outage
-	 * is exactly what the pause is for.
+	 * This takes the payoff away. Whatever happened while the customer was typing, the order is
+	 * priced from an answer given now. It is one request per checkout rather than one per
+	 * keystroke, so it cannot be used to make the service fail in the first place -- and renewals
+	 * deliberately do not use it, because a batch run through a real outage is exactly what the
+	 * pause is for.
+	 *
+	 * What comes back matters as much as whether it worked, so the caller gets the failure class
+	 * rather than a yes or no. The two are not the same thing: an address the state cannot match
+	 * is the customer's to correct, and an outage is nobody's.
+	 *
+	 * Only the short-lived copy is written. The durable row is for addresses that reached an
+	 * order, and this runs before one exists -- otherwise an unpaid checkout would leave a
+	 * permanent row behind for every address somebody tried.
 	 *
 	 * @param array $address country, state, street, city, postcode.
-	 * @return bool Whether a rate was found and kept.
+	 * @return string One of the LTAX_Rules::FAIL_* constants. FAIL_NONE means a rate is on file.
 	 */
-	public static function refresh( $address ) {
+	public static function verify( $address ) {
 		if ( 'california' !== LTAX_Rules::classify( $address ) ) {
-			return false;
+			return LTAX_Rules::FAIL_NONE;
+		}
+
+		$hash  = self::address_hash( $address );
+		$cache = 'ltax_rate_' . self::generation() . '_' . $hash;
+
+		// Already answered while they were typing. Asking again would be a second request for a
+		// reply we have, and the cart is already showing it.
+		if ( LTAX_Rules::is_fresh( self::saved_time( self::best_known( 'ltax_rate_' . $hash, $cache ) ), self::quarter_start(), time(), self::FRESH_FOR ) ) {
+			return LTAX_Rules::FAIL_NONE;
 		}
 
 		$outcome = self::ask( $address );
@@ -222,16 +301,16 @@ class LTAX_Rates {
 				self::note_failure();
 			}
 
-			return false;
+			return $outcome['fail'];
 		}
 
 		$found         = $outcome['found'];
 		$found['time'] = time();
 
-		self::remember( 'ltax_rate_' . self::address_hash( $address ), $found );
+		self::keep_briefly( $cache, $found );
 		self::note_success();
 
-		return true;
+		return LTAX_Rules::FAIL_NONE;
 	}
 
 	/**
@@ -282,9 +361,9 @@ class LTAX_Rates {
 	private static function ask( $address ) {
 		$url = add_query_arg(
 			array(
-				'address' => rawurlencode( trim( $address['street'] ) ),
-				'city'    => rawurlencode( trim( $address['city'] ) ),
-				'zip'     => rawurlencode( substr( trim( $address['postcode'] ), 0, 5 ) ),
+				'address' => rawurlencode( LTAX_Rules::tidy( $address['street'] ) ),
+				'city'    => rawurlencode( LTAX_Rules::tidy( $address['city'] ) ),
+				'zip'     => rawurlencode( substr( LTAX_Rules::tidy( $address['postcode'] ), 0, 5 ) ),
 			),
 			self::ENDPOINT
 		);
@@ -350,13 +429,59 @@ class LTAX_Rates {
 		 * base rate, so how long it outlives the outage is the thing worth shrinking. Probing finds
 		 * the service again within a minute instead of whenever the pause happens to expire.
 		 */
-		if ( get_transient( 'ltax_lookup_probe' ) ) {
+		return ! self::claim( self::PROBE, self::PROBE_EVERY );
+	}
+
+	/**
+	 * Take a slot, if it is free or has gone stale. Only one caller can win.
+	 *
+	 * get-then-set is no use here. Every one of these decisions is made while several requests are
+	 * blocked on the same 3-second lookup, so they all read the same value and all write the same
+	 * answer: the probe let a whole burst through instead of one request, and the failure count
+	 * advanced once per wave instead of once per failure. add_option() is an INSERT that fails on
+	 * a duplicate key, and the UPDATE below only matches if the row still holds what was read, so
+	 * exactly one caller comes away with the slot.
+	 *
+	 * @param string $name  Option name.
+	 * @param int    $after How long a held slot stays held, in seconds.
+	 * @return bool Whether this caller took it.
+	 */
+	private static function claim( $name, $after ) {
+		global $wpdb;
+
+		$now  = time();
+		$held = (int) get_option( $name, 0 );
+
+		if ( $held > $now - (int) $after ) {
+			return false;
+		}
+
+		if ( ! $held && add_option( $name, $now, '', false ) ) {
 			return true;
 		}
 
-		set_transient( 'ltax_lookup_probe', 1, self::PROBE_EVERY );
+		$took = (int) $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+				(string) $now,
+				$name,
+				(string) $held
+			)
+		);
 
-		return false;
+		// The row was written behind get_option()'s back, so drop what it cached.
+		wp_cache_delete( $name, 'options' );
+
+		return 1 === $took;
+	}
+
+	/**
+	 * Hand the recovery probe back, so the next caller may use it.
+	 *
+	 * @return void
+	 */
+	private static function release_probe() {
+		update_option( self::PROBE, 0, false );
 	}
 
 	/**
@@ -401,18 +526,40 @@ class LTAX_Rates {
 	 * @return void
 	 */
 	private static function note_failure() {
-		$failures = (int) get_transient( 'ltax_lookup_failures' ) + 1;
+		$now  = time();
+		$held = 0;
 
-		set_transient( 'ltax_lookup_failures', $failures, self::RETRY_AFTER );
+		/*
+		 * One slot per failure, each taken by exactly one request. Counting into a single row did
+		 * not survive concurrency: during an outage every lookup blocks for seconds, so the
+		 * requests that fail together all read the same count and all write the same answer, and
+		 * the count advanced once per wave rather than once per failure -- in the one situation
+		 * the breaker exists for.
+		 */
+		for ( $slot = 1; $slot <= self::FAILURES_BEFORE_DOWN; $slot++ ) {
+			$name = self::FAILURES . $slot;
 
-		if ( LTAX_Rules::breaker_should_trip( $failures, self::FAILURES_BEFORE_DOWN ) ) {
-			set_transient( 'ltax_lookup_down', 1, self::RETRY_AFTER );
-
-			// Hold the first probe off for a full PROBE_EVERY, or the next request straight after
-			// the breaker trips is the probe and the pause never actually pauses anything.
-			set_transient( 'ltax_lookup_probe', 1, self::PROBE_EVERY );
-			wc_get_logger()->warning( sprintf( 'Rate lookups paused: %d attempts in a row could not reach the state service.', $failures ), array( 'source' => 'lytrod-tax' ) );
+			if ( self::claim( $name, self::RETRY_AFTER ) ) {
+				break;
+			}
 		}
+
+		for ( $slot = 1; $slot <= self::FAILURES_BEFORE_DOWN; $slot++ ) {
+			if ( (int) get_option( self::FAILURES . $slot, 0 ) > $now - self::RETRY_AFTER ) {
+				++$held;
+			}
+		}
+
+		if ( ! LTAX_Rules::breaker_should_trip( min( $held, self::FAILURES_BEFORE_DOWN ), self::FAILURES_BEFORE_DOWN ) ) {
+			return;
+		}
+
+		set_transient( 'ltax_lookup_down', 1, self::RETRY_AFTER );
+
+		// Hold the first probe off for a full PROBE_EVERY, or the next request straight after the
+		// breaker trips is the probe and the pause never actually pauses anything.
+		update_option( self::PROBE, $now, false );
+		wc_get_logger()->warning( 'Rate lookups paused: the state service could not be reached by several requests running together.', array( 'source' => 'lytrod-tax' ) );
 	}
 
 	/**
@@ -421,9 +568,41 @@ class LTAX_Rates {
 	 * @return void
 	 */
 	private static function note_success() {
-		delete_transient( 'ltax_lookup_failures' );
+		for ( $slot = 1; $slot <= self::FAILURES_BEFORE_DOWN; $slot++ ) {
+			delete_option( self::FAILURES . $slot );
+		}
+
 		delete_transient( 'ltax_lookup_down' );
-		delete_transient( 'ltax_lookup_probe' );
+		delete_option( self::PROBE );
+	}
+
+	/**
+	 * Whether this visitor may start another lookup for a figure to show in the cart.
+	 *
+	 * Reaching it costs nobody their price: the cart stops showing a tax line, and the order is
+	 * still priced from a real answer at LTAX_Checkout::verify_address(). That is the whole
+	 * difference from the two caps this replaces.
+	 *
+	 * @return bool
+	 */
+	private static function visitor_may_look_up() {
+		// Our own batch work has no visitor, and nothing it does is a cart figure anyway.
+		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
+			return true;
+		}
+
+		$who   = class_exists( 'WC_Geolocation' ) ? (string) WC_Geolocation::get_ip_address() : '';
+		$who   = '' === $who && isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : $who;
+		$seen  = 'ltax_seen_' . md5( ( '' === $who ? 'unknown' : $who ) . '|' . gmdate( 'YmdHi' ) );
+		$count = (int) get_transient( $seen );
+
+		if ( $count >= self::LOOKUPS_PER_VISITOR ) {
+			return false;
+		}
+
+		set_transient( $seen, $count + 1, 2 * MINUTE_IN_SECONDS );
+
+		return true;
 	}
 
 
@@ -486,6 +665,26 @@ class LTAX_Rates {
 		}
 
 		return $removed;
+	}
+
+	/**
+	 * No figure, as opposed to a figure of zero.
+	 *
+	 * The caller shows no tax line rather than inventing one. Returning the base rate here is what
+	 * made every earlier cap a discount.
+	 *
+	 * @return array
+	 */
+	private static function none() {
+		return self::result(
+			array(
+				'rate' => null,
+				'area' => '',
+				'tac'  => '',
+			),
+			'none',
+			'not_estimated'
+		);
 	}
 
 	private static function base( $flag ) {

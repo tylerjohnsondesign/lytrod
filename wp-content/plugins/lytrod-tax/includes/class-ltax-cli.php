@@ -168,9 +168,26 @@ class LTAX_CLI {
 
 	/**
 	 * Stop charging California sales tax and restore the store's own settings.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--forget-rates]
+	 * : Also delete the last known rate kept for each address.
+	 *
+	 * By default those are kept: they are what a renewal falls back on when the state cannot be
+	 * reached, and switching tax off should not throw them away. They are the only rows this
+	 * plugin writes that nothing else ever removes, so this is the way to reclaim them.
+	 *
+	 * @param array $args       Positional arguments.
+	 * @param array $assoc_args Flags.
 	 */
-	public function off() {
+	public function off( $args, $assoc_args ) {
 		LTAX_Settings::turn_off();
+
+		if ( ! empty( $assoc_args['forget-rates'] ) ) {
+			WP_CLI::log( sprintf( 'Rates forgotten: %d rows removed.', LTAX_Rates::purge( true ) ) );
+		}
+
 		$this->status();
 	}
 

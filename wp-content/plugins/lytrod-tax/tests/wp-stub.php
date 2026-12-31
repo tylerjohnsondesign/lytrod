@@ -8,6 +8,10 @@
  * @package lytrod-tax
  */
 
+if ( PHP_SAPI !== 'cli' || ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 define( 'MINUTE_IN_SECONDS', 60 );
 define( 'HOUR_IN_SECONDS', 60 * MINUTE_IN_SECONDS );
 define( 'DAY_IN_SECONDS', 24 * HOUR_IN_SECONDS );
@@ -69,6 +73,16 @@ function get_option( $name, $default = false ) {
 }
 
 function update_option( $name, $value, $autoload = null ) {
+	WP_Stub::$options[ $name ] = $value;
+
+	return true;
+}
+
+function add_option( $name, $value, $deprecated = '', $autoload = null ) {
+	if ( array_key_exists( $name, WP_Stub::$options ) ) {
+		return false;
+	}
+
 	WP_Stub::$options[ $name ] = $value;
 
 	return true;
@@ -139,6 +153,18 @@ function wp_cache_delete( $key, $group = '' ) {
 	return true;
 }
 
+function wp_doing_cron() {
+	return false;
+}
+
+function sanitize_text_field( $text ) {
+	return trim( strip_tags( (string) $text ) );
+}
+
+function wp_unslash( $value ) {
+	return is_string( $value ) ? stripslashes( $value ) : $value;
+}
+
 function wp_timezone() {
 	return new DateTimeZone( 'America/Los_Angeles' );
 }
@@ -158,12 +184,56 @@ class WP_Stub_Db {
 
 	public $options = 'wp_options';
 
+	/** Substitutes each %s in turn, so query() and get_col() can read the values back out. */
 	public function prepare( $sql, ...$args ) {
+		foreach ( $args as $arg ) {
+			$sql = preg_replace( '/%s/', "'" . str_replace( "'", "''", (string) $arg ) . "'", $sql, 1 );
+		}
+
 		return $sql;
 	}
 
+	/** The compare-and-swap in LTAX_Rates::claim(). Returns rows affected, as WordPress does. */
+	public function query( $sql ) {
+		if ( ! preg_match( "/SET option_value = '(.*)' WHERE option_name = '(.*)' AND option_value = '(.*)'/", $sql, $m ) ) {
+			return 0;
+		}
+
+		list( , $to, $name, $from ) = $m;
+
+		if ( ! array_key_exists( $name, WP_Stub::$options ) || (string) WP_Stub::$options[ $name ] !== $from ) {
+			return 0;
+		}
+
+		WP_Stub::$options[ $name ] = $to;
+
+		return 1;
+	}
+
+	/** The LIKE sweep in LTAX_Rates::purge(), including its escaped underscores. */
 	public function get_col( $sql ) {
-		return array();
+		if ( ! preg_match( "/LIKE '(.*)'/", $sql, $m ) ) {
+			return array();
+		}
+
+		$pattern = '/^' . str_replace( array( '\\\\_', '%' ), array( '_', '.*' ), preg_quote( $m[1], '/' ) ) . '$/';
+		$pattern = str_replace( array( '\\%', '\\.\\*' ), array( '.*', '.*' ), $pattern );
+
+		$found = array();
+
+		foreach ( array_keys( WP_Stub::$options ) as $name ) {
+			if ( preg_match( $pattern, $name ) ) {
+				$found[] = $name;
+			}
+		}
+
+		foreach ( array_keys( WP_Stub::$transients ) as $name ) {
+			if ( preg_match( $pattern, '_transient_' . $name ) ) {
+				$found[] = '_transient_' . $name;
+			}
+		}
+
+		return $found;
 	}
 }
 

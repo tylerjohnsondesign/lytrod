@@ -69,7 +69,14 @@ class LTAX_Calculator {
 
 		$address = self::$order_address;
 
-		if ( null === $address ) {
+		/*
+		 * No order being calculated means this is the cart: a figure shown to someone who is still
+		 * typing, not one anybody is charged. Only those may be given up on, and the order is
+		 * priced from a fresh answer at LTAX_Checkout::verify_address() before it is placed.
+		 */
+		$estimate = ( null === $address );
+
+		if ( $estimate ) {
 			// A free registration owes nothing, whatever the customer's profile says. A renewal
 			// order from before the tax keeps the total it was sent with.
 			if ( ! WC()->customer || ! LTAX_Checkout::takes_money() || LTAX_Checkout::pays_old_order() ) {
@@ -83,7 +90,18 @@ class LTAX_Calculator {
 			return array();
 		}
 
-		return self::rate_row( LTAX_Rates::for_address( $address ) );
+		$rate = LTAX_Rates::for_address( $address, false, $estimate );
+
+		/*
+		 * No figure rather than a wrong one. The cart shows no tax line and LTAX_Checkout adds a
+		 * note saying it is worked out when the order is placed, because inventing the statewide
+		 * base rate here is what turned every previous cap into a discount.
+		 */
+		if ( 'none' === $rate['source'] ) {
+			return array();
+		}
+
+		return self::rate_row( $rate );
 	}
 
 	/**

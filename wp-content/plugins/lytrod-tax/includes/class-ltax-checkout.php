@@ -21,6 +21,13 @@ class LTAX_Checkout {
 		add_filter( 'wc_stripe_show_payment_request_on_checkout', array( __CLASS__, 'show_button' ), 99 );
 
 		add_filter( 'woocommerce_checkout_get_value', array( __CLASS__, 'fill_from_profile' ), 99, 2 );
+
+		// Before the order exists, so the customer sees the figure they are agreeing to.
+		add_action( 'woocommerce_after_checkout_validation', array( __CLASS__, 'verify_address' ), 10, 2 );
+
+		// Says so where the tax line would be, when the cart has no figure to show.
+		add_action( 'woocommerce_review_order_after_order_total', array( __CLASS__, 'say_tax_follows' ) );
+		add_action( 'woocommerce_cart_totals_after_order_total', array( __CLASS__, 'say_tax_follows' ) );
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'update_subscriptions' ), 20, 3 );
 
 		// After subscriptions-upgrader rewrites item prices at priority 10.
@@ -149,7 +156,94 @@ class LTAX_Checkout {
 	}
 
 	/**
+	 * Settle the tax before the order exists, so nobody is charged a figure they did not see.
+	 *
+	 * Three outcomes, and they are deliberately not the same:
+	 *
+	 * - The state cannot match the address. That is the customer's to correct, and it is the
+	 *   cheapest way there has ever been to choose your own rate here: a city and a ZIP that
+	 *   disagree both pass WooCommerce's validation, and the refused reply used to fall through to
+	 *   the statewide base rate, which is lower than almost every real California rate. So the
+	 *   checkout asks them to fix it rather than pricing it.
+	 * - The state cannot be reached. That is nobody's, least of all theirs, so the order goes
+	 *   through on the last known or base rate and is flagged for staff.
+	 * - The rate is not what the cart was showing. They see the new total and place the order
+	 *   again, rather than finding out from their card statement.
+	 *
+	 * @param array    $data   Posted checkout fields.
+	 * @param WP_Error $errors Errors so far.
+	 * @return void
+	 */
+	public static function verify_address( $data, $errors ) {
+		if ( ! LTAX_Settings::is_on() || ! self::takes_money() || ! WC()->cart ) {
+			return;
+		}
+
+		$address = array(
+			'country'  => isset( $data['billing_country'] ) ? (string) $data['billing_country'] : '',
+			'state'    => isset( $data['billing_state'] ) ? (string) $data['billing_state'] : '',
+			'street'   => isset( $data['billing_address_1'] ) ? (string) $data['billing_address_1'] : '',
+			'city'     => isset( $data['billing_city'] ) ? (string) $data['billing_city'] : '',
+			'postcode' => isset( $data['billing_postcode'] ) ? (string) $data['billing_postcode'] : '',
+		);
+
+		// A missing field is WooCommerce's own error to raise, not a second one from us.
+		if ( 'california' !== LTAX_Rules::classify( $address ) ) {
+			return;
+		}
+
+		$before  = (float) WC()->cart->get_taxes_total();
+		$outcome = LTAX_Rates::verify( $address );
+
+		if ( LTAX_Rules::FAIL_ADDRESS === $outcome ) {
+			$errors->add(
+				'billing',
+				__( 'We could not confirm that billing address with the State of California, so we cannot work out the sales tax on it. Please check the street, city and ZIP code.', 'lytrod-tax' )
+			);
+
+			return;
+		}
+
+		if ( LTAX_Rules::FAIL_TRANSPORT === $outcome ) {
+			return;
+		}
+
+		WC()->cart->calculate_totals();
+
+		if ( abs( (float) WC()->cart->get_taxes_total() - $before ) >= 0.01 ) {
+			$errors->add(
+				'billing',
+				__( 'The sales tax for this address has changed. Please check your order total and place the order again.', 'lytrod-tax' )
+			);
+		}
+	}
+
+	/**
+	 * Say where the tax went, when the cart has no figure to show for it.
+	 *
+	 * A California order with no tax line looks like a California order that owes no tax. It is
+	 * only ever this when a visitor has asked for more cart figures in a minute than the cap
+	 * allows, which no ordinary checkout does.
+	 *
+	 * @return void
+	 */
+	public static function say_tax_follows() {
+		if ( ! LTAX_Settings::is_on() || ! WC()->cart || (float) WC()->cart->get_taxes_total() > 0 ) {
+			return;
+		}
+
+		if ( ! self::takes_money() || ! WC()->customer || 0 !== strpos( LTAX_Rules::classify( LTAX_Calculator::address_of( WC()->customer ) ), 'california' ) ) {
+			return;
+		}
+
+		echo '<tr class="ltax-pending"><th>' . esc_html__( 'Sales tax', 'lytrod-tax' ) . '</th><td>' . esc_html__( 'Worked out when you place your order', 'lytrod-tax' ) . '</td></tr>';
+	}
+
+	/**
 	 * Record on the order how its tax was worked out.
+	 *
+	 * The rate was settled at verify_address(), before the order existed, so there is nothing to
+	 * recalculate here and nothing that can move the total after the customer approved it.
 	 *
 	 * @param int      $order_id Order ID.
 	 * @param array    $posted   Checkout fields.
@@ -160,23 +254,19 @@ class LTAX_Checkout {
 			return;
 		}
 
-		LTAX_Calculator::record( $order );
-
 		/*
-		 * No order leaves checkout on the statewide base rate without the state having been asked
-		 * about this address at this moment.
-		 *
-		 * The base rate is lower than almost every real California rate, so anything that can
-		 * manufacture a failed lookup is a discount -- and a lookup can be skipped for ordinary
-		 * reasons, after one refused address or during a pause. Asking once more here takes the
-		 * payoff away without putting a cap anywhere, and this runs before the gateway is called,
-		 * so the customer is charged what the order says.
+		 * Read the order again rather than using the instance the hook was given. Handlers on this
+		 * same hook at priority 10 -- subscriptions-upgrader rewrites item prices there -- work on
+		 * their own instance and save it, so ours still holds the totals from before they ran, and
+		 * record() decides whether an order is worth taxing from its total.
 		 */
-		if ( 'base' === $order->get_meta( '_ltax_source' ) && LTAX_Rates::refresh( LTAX_Calculator::address_of( $order ) ) ) {
-			LTAX_Calculator::tax_order( $order );
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order ) {
 			return;
 		}
 
+		LTAX_Calculator::record( $order );
 		$order->save();
 	}
 }
