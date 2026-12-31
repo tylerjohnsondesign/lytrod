@@ -58,7 +58,7 @@ class LTAX_Rates {
 		$saved     = get_option( $key );
 		$transient = get_transient( $key );
 
-		if ( is_array( $transient ) && ( ! is_array( $saved ) || (int) $transient['time'] > (int) $saved['time'] ) ) {
+		if ( is_array( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
 			$saved = $transient;
 		}
 
@@ -70,7 +70,7 @@ class LTAX_Rates {
 		 * April -- the wrong amount, collected and then remitted. Both conditions have to hold:
 		 * same quarter, and not older than FRESH_FOR.
 		 */
-		$saved_time = is_array( $saved ) ? (int) $saved['time'] : 0;
+		$saved_time = self::saved_time( $saved );
 
 		if ( LTAX_Rules::is_fresh( $saved_time, self::quarter_start(), time(), self::FRESH_FOR ) ) {
 			return self::result( $saved, 'state', $saved['flag'] );
@@ -136,6 +136,20 @@ class LTAX_Rates {
 		return $saved_time >= self::quarter_start()
 			? self::result( $saved, 'saved', 'lookup_failed' )
 			: self::result( $saved, 'cache_stale', 'stale_rate' );
+	}
+
+	/**
+	 * When a stored rate was written, or 0 if that cannot be told.
+	 *
+	 * Anything that is not a well-formed stored rate counts as having no time, so it is treated as
+	 * stale and looked up again rather than trusted. Reading the key directly raised an
+	 * "Undefined array key" warning on a partially written or older-format row.
+	 *
+	 * @param mixed $saved A stored rate, or anything else.
+	 * @return int
+	 */
+	private static function saved_time( $saved ) {
+		return is_array( $saved ) && isset( $saved['time'] ) && is_numeric( $saved['time'] ) ? (int) $saved['time'] : 0;
 	}
 
 	/**
