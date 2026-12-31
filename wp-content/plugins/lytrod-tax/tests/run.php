@@ -99,6 +99,16 @@ $no_city = json_encode(
 $pick = LTAX_Rules::read_reply( 200, $no_city, 'Oakland', '94612' );
 check( 'reply with no city key still returns a rate', 0.1075, is_array( $pick ) ? $pick['rate'] : null );
 
+// --- When should the breaker trip? ------------------------------------------------------
+// One visitor hammering invented addresses produces transport failures too, once our own volume
+// makes the service throttle or slow -- and that visitor can use as many addresses as they like.
+// So the streak counts distinct *sources*: several different visitors failing at once is what
+// actually means the service is down.
+check( 'one visitor failing repeatedly',   false, LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip1', 'ip1', 'ip1', 'ip1' ), 3 ) );
+check( 'two visitors is not enough',       false, LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip2', 'ip1', 'ip2' ), 3 ) );
+check( 'three distinct visitors trips',    true,  LTAX_Rules::breaker_should_trip( array( 'ip1', 'ip2', 'ip3' ), 3 ) );
+check( 'nothing recorded does not trip',   false, LTAX_Rules::breaker_should_trip( array(), 3 ) );
+
 // --- A reply the state actually sent ----------------------------------------------------
 // Recorded 2026-12-31 from GetRateByAddress for 450 N St, Sacramento 95814 (a public building).
 // Every other fixture here is hand-written, so this is the only check that the parser matches
@@ -122,10 +132,21 @@ $now = mktime( 12, 0, 0, 12, 31, 2026 );
 $month = 30 * 86400;
 
 check( 'saved this quarter, recent',            true,  LTAX_Rules::is_fresh( $now - 86400, $q, $now, $month ) );
-check( 'saved this quarter but too old',        false, LTAX_Rules::is_fresh( $q, $q, $now, $month ) );
+check( 'saved this quarter but past the age limit', false, LTAX_Rules::is_fresh( $q, $q, $now, $month ) );
 check( 'saved one second before the quarter',   false, LTAX_Rules::is_fresh( $q - 1, $q, $now, $month ) );
-check( 'saved exactly at the quarter start',    false, LTAX_Rules::is_fresh( $q, $q, $now, $month ) );
 check( 'never saved',                           false, LTAX_Rules::is_fresh( 0, $q, $now, $month ) );
+
+// The two boundaries on their own, with a quarter recent enough that the age limit cannot be
+// what decides the answer. The previous pair of cases were the same assertion under two labels,
+// and the one named for the quarter boundary asserted the opposite of what the code does.
+$recent_q = $now - ( 10 * 86400 );
+check( 'exactly at the quarter start is fresh', true,  LTAX_Rules::is_fresh( $recent_q, $recent_q, $now, $month ) );
+check( 'one second before it is not',           false, LTAX_Rules::is_fresh( $recent_q - 1, $recent_q, $now, $month ) );
+// For the age boundary the quarter has to start further back than the age limit, or the quarter
+// condition is what decides the answer and the age limit is never reached.
+$old_q = $now - ( 60 * 86400 );
+check( 'exactly at the age limit is not',       false, LTAX_Rules::is_fresh( $now - $month, $old_q, $now, $month ) );
+check( 'one second inside the age limit is',    true,  LTAX_Rules::is_fresh( $now - $month + 1, $old_q, $now, $month ) );
 
 // --- Why a lookup failed ----------------------------------------------------------------
 // The breaker must only ever react to the service being unreachable. A 200 whose address was

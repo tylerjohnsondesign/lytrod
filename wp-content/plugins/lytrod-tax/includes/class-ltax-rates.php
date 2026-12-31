@@ -27,9 +27,18 @@ class LTAX_Rates {
 	const RETRY_AFTER = 5 * MINUTE_IN_SECONDS;
 
 	/**
-	 * Consecutive failures before the service is treated as down for everyone.
+	 * Distinct addresses that must fail before the service is treated as down for everyone.
 	 */
 	const FAILURES_BEFORE_DOWN = 3;
+
+	/**
+	 * New lookups one visitor may start in a minute.
+	 *
+	 * Per visitor, not per site. A site-wide cap was itself a lever: whoever burned it put every
+	 * other customer on the base rate. This bounds the outbound traffic one source can cause
+	 * while leaving everyone else's pricing alone.
+	 */
+	const LOOKUPS_PER_VISITOR = 20;
 
 
 	/**
@@ -84,7 +93,8 @@ class LTAX_Rates {
 		 * is worse than no cap. Repeat lookups of one address are still held off by the per-address
 		 * wait below, and a real outage is held off by the breaker.
 		 */
-		$waiting = (bool) get_transient( $key . '_wait' ) || self::service_is_down();
+		$limited = ! self::visitor_may_look_up();
+		$waiting = $limited || (bool) get_transient( $key . '_wait' ) || self::service_is_down();
 		$outcome = $waiting ? array( 'found' => null, 'fail' => LTAX_Rules::FAIL_NONE ) : self::ask( $address );
 		$found   = $outcome['found'];
 
@@ -125,7 +135,7 @@ class LTAX_Rates {
 		}
 
 		if ( ! is_array( $saved ) ) {
-			return self::base( 'lookup_failed' );
+			return self::base( $limited ? 'rate_limited' : 'lookup_failed' );
 		}
 
 		/*
@@ -237,18 +247,73 @@ class LTAX_Rates {
 	}
 
 	/**
-	 * Count a failure, and trip the breaker once there have been enough in a row.
+	 * Whether this visitor may start another lookup.
+	 *
+	 * Exceeding it does not touch anything global: the visitor gets the base rate with a
+	 * `rate_limited` flag on their own order, and every other customer is priced normally.
+	 *
+	 * @return bool
+	 */
+	private static function visitor_may_look_up() {
+		/*
+		 * The cap exists to bound one anonymous visitor, not our own batch work. Cron and WP-CLI
+		 * have no visitor at all, so every renewal in a run would otherwise share a single bucket
+		 * and everything past the twentieth would be priced at the base rate.
+		 */
+		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
+			return true;
+		}
+
+		$bucket = 'ltax_seen_' . md5( self::visitor_key() . '|' . gmdate( 'YmdHi' ) );
+		$count  = (int) get_transient( $bucket );
+
+		if ( $count >= self::LOOKUPS_PER_VISITOR ) {
+			return false;
+		}
+
+		set_transient( $bucket, $count + 1, 2 * MINUTE_IN_SECONDS );
+
+		return true;
+	}
+
+	/**
+	 * Who is asking, as far as we can tell.
+	 *
+	 * @return string
+	 */
+	private static function visitor_key() {
+		$who = class_exists( 'WC_Geolocation' ) ? (string) WC_Geolocation::get_ip_address() : '';
+
+		if ( '' === $who ) {
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated -- Hashed, never printed.
+			$who = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : 'unknown';
+		}
+
+		return md5( $who );
+	}
+
+	/**
+	 * Record a failing source, and trip the breaker once enough distinct ones have failed.
+	 *
+	 * Distinct visitors, not attempts and not addresses. One visitor can invent any number of
+	 * addresses, and their own volume is what makes the service throttle or slow in the first
+	 * place -- so neither count stops one person re-pricing the whole store. Several different
+	 * visitors failing at once is what means the service is genuinely down.
 	 *
 	 * @return void
 	 */
 	private static function note_failure() {
-		$streak = (int) get_transient( 'ltax_lookup_failures' ) + 1;
+		$failed = get_transient( 'ltax_lookup_failures' );
+		$failed = is_array( $failed ) ? $failed : array();
 
-		set_transient( 'ltax_lookup_failures', $streak, self::RETRY_AFTER );
+		$failed[] = self::visitor_key();
+		$failed   = array_slice( array_values( array_unique( $failed ) ), -20 );
 
-		if ( $streak >= self::FAILURES_BEFORE_DOWN ) {
+		set_transient( 'ltax_lookup_failures', $failed, self::RETRY_AFTER );
+
+		if ( LTAX_Rules::breaker_should_trip( $failed, self::FAILURES_BEFORE_DOWN ) ) {
 			set_transient( 'ltax_lookup_down', 1, self::RETRY_AFTER );
-			wc_get_logger()->warning( 'Rate lookups paused: the state service failed ' . $streak . ' times in a row.', array( 'source' => 'lytrod-tax' ) );
+			wc_get_logger()->warning( sprintf( 'Rate lookups paused: %d different visitors failed to reach the state service.', count( $failed ) ), array( 'source' => 'lytrod-tax' ) );
 		}
 	}
 

@@ -22,6 +22,24 @@ class LTAX_Rules {
 	const MAX_RATE = 0.15;
 
 	/**
+	 * Whether a run of failures is the service's fault rather than one visitor's.
+	 *
+	 * The answer turns on how many *sources* are failing, not how many attempts or how many
+	 * addresses. Nothing stops a logged-out visitor putting any number of addresses through
+	 * checkout, and sustained volume from one source is itself what makes a public service
+	 * throttle or slow -- both of which look like transport failures. Counting attempts, or
+	 * counting addresses, let one person's traffic re-price the whole store. Several different
+	 * visitors failing at once is what actually means the service is down.
+	 *
+	 * @param string[] $failed_sources Visitor identifiers that have failed in this window.
+	 * @param int      $needed         How many distinct ones before the service counts as down.
+	 * @return bool
+	 */
+	public static function breaker_should_trip( $failed_sources, $needed ) {
+		return count( array_unique( (array) $failed_sources ) ) >= (int) $needed;
+	}
+
+	/**
 	 * Whether a saved rate can still be used.
 	 *
 	 * Two conditions, and both have to hold. District rates change on 1 January, 1 April,
