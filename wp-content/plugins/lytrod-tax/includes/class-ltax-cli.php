@@ -89,6 +89,12 @@ class LTAX_CLI {
 		$type     = $args[0];
 		$customer = isset( $assoc_args['customer'] ) ? (int) $assoc_args['customer'] : 0;
 
+		// A customer id that is not a real one would otherwise fall through to "everybody", so a
+		// typo in --customer could re-arm every customer instead of the one that was meant.
+		if ( isset( $assoc_args['customer'] ) && $customer < 1 ) {
+			WP_CLI::error( '--customer needs a customer id. Leave it out to mean everybody.' );
+		}
+
 		// Before recipients(), which is a query over every active subscription and is not needed
 		// here -- and honouring --customer, which this branch used to ignore while reporting a
 		// count taken from clearing everybody.
