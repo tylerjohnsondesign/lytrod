@@ -181,7 +181,8 @@ class LTAX_Settings {
 
 		delete_option( self::SAVED_SETTINGS );
 
-		// Saved rates are only meaningful while tax is being charged.
+		// Clear the short-lived cached rates, but keep the last rate found for each address:
+		// those are the fallback a renewal depends on when the state cannot be reached.
 		if ( class_exists( 'LTAX_Rates' ) ) {
 			LTAX_Rates::purge();
 		}

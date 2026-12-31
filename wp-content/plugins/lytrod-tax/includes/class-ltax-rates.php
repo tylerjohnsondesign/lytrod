@@ -251,18 +251,49 @@ class LTAX_Rates {
 
 
 	/**
-	 * Forget every saved rate. Called when the tax is switched off.
+	 * Drop cached rates.
 	 *
+	 * Keeps the durable per-address rates by default. Those are the "last rate found for this
+	 * address" the original plan promised to keep, and the renewal path now leans on them: when
+	 * the state cannot be reached mid-renewal they are the difference between the right rate and
+	 * the statewide base rate. Switching tax off should not throw them away.
+	 *
+	 * @param bool $include_saved Also remove the durable rates.
 	 * @return int Rows removed.
 	 */
-	public static function purge() {
+	public static function purge( $include_saved = false ) {
 		global $wpdb;
 
-		$options = (int) $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'ltax_rate\\_%' OR option_name LIKE '_transient_ltax_rate\\_%' OR option_name LIKE '_transient_timeout_ltax_rate\\_%'" );
+		$patterns = array( '_transient_ltax_rate\_%', '_transient_timeout_ltax_rate\_%' );
 
-		wp_cache_flush();
+		if ( $include_saved ) {
+			$patterns[] = 'ltax_rate\_%';
+		}
 
-		return $options;
+		$removed = 0;
+
+		foreach ( $patterns as $pattern ) {
+			$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $pattern ) );
+
+			foreach ( $names as $name ) {
+				delete_option( $name );
+
+				/*
+				 * Evict this key only. The previous version called wp_cache_flush(), which on a
+				 * store with a persistent object cache emptied everything and gave the whole site
+				 * a cold start on the next request.
+				 */
+				wp_cache_delete( $name, 'options' );
+
+				if ( 0 === strpos( $name, '_transient_' ) ) {
+					wp_cache_delete( str_replace( array( '_transient_timeout_', '_transient_' ), '', $name ), 'transient' );
+				}
+
+				++$removed;
+			}
+		}
+
+		return $removed;
 	}
 
 	private static function base( $flag ) {
