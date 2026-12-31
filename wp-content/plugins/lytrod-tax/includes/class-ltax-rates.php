@@ -164,10 +164,25 @@ class LTAX_Rates {
 		$found = is_wp_error( $response ) ? null : LTAX_Rules::read_reply( wp_remote_retrieve_response_code( $response ), wp_remote_retrieve_body( $response ), $address['city'], $address['postcode'] );
 
 		if ( ! $found ) {
-			wc_get_logger()->warning(
-				'No usable rate from the state: ' . ( is_wp_error( $response ) ? $response->get_error_message() : 'HTTP ' . wp_remote_retrieve_response_code( $response ) ),
-				array( 'source' => 'lytrod-tax' )
-			);
+			$why = is_wp_error( $response )
+				? $response->get_error_message()
+				: 'HTTP ' . wp_remote_retrieve_response_code( $response );
+
+			/*
+			 * A 200 that still yields nothing means the reply was rejected rather than missing --
+			 * almost always the ZIP guard. Record the shape of the address the service echoed back
+			 * so the next failure is diagnosable, because without it a store-wide fallback to the
+			 * base rate looks identical to the service being down.
+			 *
+			 * Digits are masked and only the tail is kept, so nothing identifying is written.
+			 */
+			if ( ! is_wp_error( $response ) && 200 === (int) wp_remote_retrieve_response_code( $response ) ) {
+				$decoded = json_decode( wp_remote_retrieve_body( $response ), true );
+				$echoed  = isset( $decoded['geocodeInfo']['formattedAddress'] ) ? (string) $decoded['geocodeInfo']['formattedAddress'] : '';
+				$why    .= ', reply rejected. Address ended: "' . preg_replace( '/\d/', '#', substr( $echoed, -20 ) ) . '"';
+			}
+
+			wc_get_logger()->warning( 'No usable rate from the state: ' . $why, array( 'source' => 'lytrod-tax' ) );
 		}
 
 		return $found;

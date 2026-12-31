@@ -43,7 +43,17 @@ class LTAX_Rules {
 
 		$matched = isset( $data['geocodeInfo']['formattedAddress'] ) ? (string) $data['geocodeInfo']['formattedAddress'] : '';
 
-		if ( ! preg_match( '/\bCA\s+(\d{5})/', $matched, $m ) || substr( trim( $postcode ), 0, 5 ) !== $m[1] ) {
+		/*
+		 * The ZIP the service matched must be the one that was entered -- its own confidence
+		 * score cannot be trusted, as a made-up Sacramento street came back as Redding marked
+		 * "High".
+		 *
+		 * The pattern has to tolerate however the service writes the state, because this guard is
+		 * the only thing between a good reply and the whole store silently falling back to the
+		 * base rate. A comma or full stop before the ZIP, "California" spelled out, or lower case
+		 * all have to pass; a genuinely different ZIP still must not.
+		 */
+		if ( ! preg_match( '/\b(?:CA|CALIF|CALIFORNIA)\b[\s,.]*(\d{5})/i', $matched, $m ) || substr( trim( $postcode ), 0, 5 ) !== $m[1] ) {
 			return null;
 		}
 

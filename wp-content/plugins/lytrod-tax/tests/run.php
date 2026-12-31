@@ -58,6 +58,47 @@ check( 'not JSON', null, LTAX_Rules::read_reply( 200, '<html>', 'Sacramento', '9
 check( 'empty rates', null, LTAX_Rules::read_reply( 200, reply( array(), '1 A St, B, CA 95814' ), 'B', '95814' ) );
 check( 'absurd rate is refused', null, LTAX_Rules::read_reply( 200, reply( array( array( 8.75, 'SACRAMENTO', '3' ) ), '450 N St, Sacramento, CA 95814' ), 'Sacramento', '95814' ) );
 
+// --- Variations the state's own formattedAddress may use -------------------------------
+// The ZIP guard is the only thing standing between a real reply and a store-wide fallback to
+// 7.25%, so it has to survive ordinary punctuation and spelling.
+$expected = array( 'rate' => 0.1075, 'area' => 'Oakland', 'tac' => '01060', 'flag' => '' );
+
+check(
+	'comma before the ZIP',
+	$expected,
+	LTAX_Rules::read_reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, CA, 94612' ), 'Oakland', '94612' )
+);
+check(
+	'state spelled out',
+	$expected,
+	LTAX_Rules::read_reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, California 94612' ), 'Oakland', '94612' )
+);
+check(
+	'lower case state',
+	$expected,
+	LTAX_Rules::read_reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, ca 94612' ), 'Oakland', '94612' )
+);
+check(
+	'ZIP+4 still reads the first five',
+	$expected,
+	LTAX_Rules::read_reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, CA 94612-1234' ), 'Oakland', '94612' )
+);
+check(
+	'a genuinely different ZIP is still refused',
+	null,
+	LTAX_Rules::read_reply( 200, reply( array( array( 0.1075, 'OAKLAND', '01060' ) ), '1221 Oak St, Oakland, CA, 94612' ), 'Oakland', '95814' )
+);
+
+// A payload with no city key must still yield a rate rather than nothing.
+$no_city = json_encode(
+	array(
+		'taxRateInfo' => array( array( 'rate' => 0.1075, 'jurisdiction' => 'OAKLAND', 'tac' => '01060' ) ),
+		'geocodeInfo' => array( 'formattedAddress' => '1221 Oak St, Oakland, CA 94612', 'confidence' => 'High' ),
+	)
+);
+$pick = LTAX_Rules::read_reply( 200, $no_city, 'Oakland', '94612' );
+check( 'reply with no city key still returns a rate', 0.1075, is_array( $pick ) ? $pick['rate'] : null );
+
 // --- Where an address is ---------------------------------------------------------------
 function addr( $country, $state, $street = '', $city = '', $zip = '' ) {
 	return array( 'country' => $country, 'state' => $state, 'street' => $street, 'city' => $city, 'postcode' => $zip );
