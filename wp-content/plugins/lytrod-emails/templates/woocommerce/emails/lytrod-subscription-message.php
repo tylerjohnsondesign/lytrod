@@ -44,6 +44,10 @@ do_action( 'woocommerce_email_header', $lytrod_heading, $email );
 </div>
 <?php
 
+if ( $email instanceof Lytrod_Emails_Renewal_Reminder ) {
+    echo lytrod_emails_renewal_tax( $subscription ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped internally.
+}
+
 if ( ! empty( $lytrod_cta['label'] ) && ! empty( $lytrod_cta['url'] ) ) {
     echo lytrod_emails_button( (string) $lytrod_cta['label'], (string) $lytrod_cta['url'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped internally.
 }

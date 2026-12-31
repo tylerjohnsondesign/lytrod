@@ -332,6 +332,12 @@ require get_template_directory() . '/inc/template-functions.php';
  */
 require get_template_directory() . '/inc/customizer.php';
 
+/**
+ * Server-side proxy for the demonstration-file listings, so the spreadsheet credentials
+ * never reach the browser.
+ */
+require get_template_directory() . '/inc/demofiles-proxy.php';
+
 
 require get_template_directory() . '/registration/index.php';
 
@@ -521,14 +527,18 @@ function njengah_simplify_checkout_virtual( $fields ) {
 
 //     if ( $only_virtual ) {
         unset($fields['billing']['billing_company']);
-        unset($fields['billing']['billing_address_1']);
-        unset($fields['billing']['billing_address_2']);
-        unset($fields['billing']['billing_city']);
-        unset($fields['billing']['billing_postcode']);
-        unset($fields['billing']['billing_country']);
-        unset($fields['billing']['billing_state']);
         unset($fields['billing']['billing_phone']);
-        
+
+        // Paid checkouts need the address to work out sales tax. See the lytrod-tax plugin.
+        if ( ! apply_filters( 'lytrod_checkout_needs_billing_address', false ) ) {
+            unset($fields['billing']['billing_address_1']);
+            unset($fields['billing']['billing_address_2']);
+            unset($fields['billing']['billing_city']);
+            unset($fields['billing']['billing_postcode']);
+            unset($fields['billing']['billing_country']);
+            unset($fields['billing']['billing_state']);
+        }
+
         add_filter( 'woocommerce_enable_order_notes_field', '__return_false' );
 //     }
 

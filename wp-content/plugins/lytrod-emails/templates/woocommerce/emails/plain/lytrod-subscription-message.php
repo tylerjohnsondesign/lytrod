@@ -21,6 +21,12 @@ if ( '' !== $lytrod_heading ) {
 // body is emitted as written.
 echo esc_html( wp_strip_all_tags( trim( $lytrod_body ) ) ) . "\n\n";
 
+if ( $email instanceof Lytrod_Emails_Renewal_Reminder ) {
+    $lytrod_tax = lytrod_emails_renewal_tax( $subscription, true );
+
+    echo '' !== $lytrod_tax ? esc_html( $lytrod_tax ) . "\n" : '';
+}
+
 if ( ! empty( $lytrod_cta['label'] ) && ! empty( $lytrod_cta['url'] ) ) {
     echo esc_html( wp_strip_all_tags( $lytrod_cta['label'] ) ) . ': ' . esc_url_raw( $lytrod_cta['url'] ) . "\n\n";
 }

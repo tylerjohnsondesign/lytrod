@@ -142,7 +142,7 @@ class LAR_License {
 		// away, and this one is a full billing period out.
 		if ( is_callable( array( $subscription, 'update_dates' ) ) ) {
 			try {
-				$subscription->update_dates( array( 'next_payment' => $expiration_formatted ) );
+				$subscription->update_dates( array( 'next_payment' => self::next_payment_for( $subscription, $expiration ) ) );
 			} catch ( Exception $e ) {
 				$subscription->add_order_note( 'Could not advance next payment date: ' . $e->getMessage() );
 			}
@@ -163,6 +163,57 @@ class LAR_License {
 				$order_id
 			)
 		);
+	}
+
+	/**
+	 * The new next_payment, carrying the time of day the subscription already used.
+	 *
+	 * get_base_date() strips the time component on purpose, so the licence meta stays
+	 * date-only like the rest of the site. Writing that same midnight value into
+	 * next_payment is a different matter: it is stored and read as UTC, so on this site
+	 * (UTC-7) a next_payment of 2027-10-31 00:00:00 renders as "October 30, 2027" in both
+	 * My Account and the renewal receipt - a licence that looks a day short of what the
+	 * customer paid for. It affected 5 subscriptions renewed since round 2 (29904, 30089,
+	 * 30091, 30097, 28513); the other 10 kept a real time of day and displayed correctly.
+	 *
+	 * The licence date is a calendar date in the store's own timezone, so next_payment is
+	 * stored as LOCAL midnight on that date rather than UTC midnight. Carrying the existing
+	 * time of day forward instead would be no help to the five already-skewed subscriptions,
+	 * which carry midnight precisely because this wrote it - they would stay a day short on
+	 * every future renewal. A subscription that already holds a real time of day keeps it,
+	 * so renewals that display correctly today do not have their billing moment moved.
+	 *
+	 * Neither branch can drift: the date arithmetic is still a whole number of years added
+	 * to a date-only base, and only the time of day is attached here.
+	 *
+	 * @param WC_Subscription $subscription Subscription being renewed.
+	 * @param DateTime        $expiration   New expiry, date-only at midnight.
+	 * @return string Y-m-d H:i:s in UTC, as WooCommerce Subscriptions stores it.
+	 */
+	private static function next_payment_for( $subscription, $expiration ) {
+		$current = (int) $subscription->get_time( 'next_payment', 'gmt' );
+
+		if ( $current <= 0 ) {
+			$current = (int) $subscription->get_time( 'trial_end', 'gmt' );
+		}
+
+		// A stored time of exactly 00:00:00 UTC is the signature of a date-only value this
+		// class wrote, not a real billing moment, so it is not worth preserving.
+		if ( $current > 0 && '000000' !== gmdate( 'His', $current ) ) {
+			$next = clone $expiration;
+			$next->setTime( (int) gmdate( 'H', $current ), (int) gmdate( 'i', $current ), (int) gmdate( 's', $current ) );
+
+			return $next->format( 'Y-m-d H:i:s' );
+		}
+
+		try {
+			$local = new DateTime( $expiration->format( 'Y-m-d' ) . ' 00:00:00', wp_timezone() );
+			$local->setTimezone( new DateTimeZone( 'UTC' ) );
+
+			return $local->format( 'Y-m-d H:i:s' );
+		} catch ( Exception $e ) {
+			return $expiration->format( 'Y-m-d H:i:s' );
+		}
 	}
 
 	/**

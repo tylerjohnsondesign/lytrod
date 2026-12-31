@@ -85,7 +85,7 @@ $query = new WP_Query( $args );
                 $row_links   = '<a href="/install/IntellicutGlobalInstall.exe">' . esc_html( $build_name ?: 'Intellicut Global Install' ) . '</a>';
 
             } elseif ( $key === 'bizcard_product_id' ) {
-                $row_product = 'Bizcard Cut';
+                $row_product = 'BizcardCut';
                 $row_links   = '<a href="/install/BizcardCutInstall.exe">Bizcard Cut</a>';
 
             } elseif ( $key === 'vrcutimposeinstallation_product_id' ) {
