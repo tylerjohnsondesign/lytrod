@@ -80,7 +80,7 @@ class LTAX_Settings {
 		foreach ( self::PINNED as $option => $value ) {
 			add_filter(
 				'pre_option_' . $option,
-				static function ( $current ) use ( $value ) {
+				static function ( $current ) use ( $option, $value ) {
 					return ( self::$reading_raw !== $option && self::is_on() ) ? $value : $current;
 				}
 			);
