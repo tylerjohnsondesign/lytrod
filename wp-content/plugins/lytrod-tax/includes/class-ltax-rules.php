@@ -22,6 +22,52 @@ class LTAX_Rules {
 	const MAX_RATE = 0.15;
 
 	/**
+	 * A lookup that worked.
+	 */
+	const FAIL_NONE = '';
+
+	/**
+	 * The service could not be reached, or answered with its own error.
+	 */
+	const FAIL_TRANSPORT = 'transport';
+
+	/**
+	 * The service answered, but would not give a rate for that address.
+	 */
+	const FAIL_ADDRESS = 'address';
+
+	/**
+	 * Tell "the service is down" apart from "the service refused this address".
+	 *
+	 * This separation is what stops a visitor pausing lookups for everybody. A refused address is
+	 * chosen by whoever typed it -- and `?wc-ajax=update_order_review` needs no login -- so it must
+	 * never count towards anything global. Only the service failing on its own does.
+	 *
+	 * @param bool $transport_error Whether the request itself failed.
+	 * @param int  $code            HTTP status, 0 when there was none.
+	 * @param bool $usable          Whether a rate was read from the reply.
+	 * @return string One of the FAIL_* constants.
+	 */
+	public static function classify_failure( $transport_error, $code, $usable ) {
+		if ( $usable ) {
+			return self::FAIL_NONE;
+		}
+
+		if ( $transport_error ) {
+			return self::FAIL_TRANSPORT;
+		}
+
+		$code = (int) $code;
+
+		// No status, the service's own errors, and being throttled are all the service.
+		if ( 0 === $code || 429 === $code || $code >= 500 ) {
+			return self::FAIL_TRANSPORT;
+		}
+
+		return self::FAIL_ADDRESS;
+	}
+
+	/**
 	 * Read a reply from the state's rate service.
 	 *
 	 * The service reports "High" confidence even when it has matched a different town: a

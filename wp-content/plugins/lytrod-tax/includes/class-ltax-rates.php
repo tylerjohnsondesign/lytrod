@@ -31,10 +31,6 @@ class LTAX_Rates {
 	 */
 	const FAILURES_BEFORE_DOWN = 3;
 
-	/**
-	 * Most new lookups started in one minute, across the whole site.
-	 */
-	const LOOKUPS_PER_MINUTE = 30;
 
 	/**
 	 * The rate for a California address. Always returns one.
@@ -52,10 +48,18 @@ class LTAX_Rates {
 
 		// Only a hash of the address is stored, never the address.
 		$key   = 'ltax_rate_' . md5( strtolower( preg_replace( '/\s+/', ' ', trim( $address['street'] ) . '|' . trim( $address['city'] ) . '|' . substr( trim( $address['postcode'] ), 0, 5 ) ) ) );
-		$saved = get_option( $key );
+		/*
+		 * Take whichever of the two is fresher.
+		 *
+		 * Reading the option first and only falling back to the transient meant a rate from last
+		 * quarter shadowed a fresh one written by the checkout path, so every returning customer
+		 * started a blocking lookup on each checkout keystroke.
+		 */
+		$saved     = get_option( $key );
+		$transient = get_transient( $key );
 
-		if ( ! is_array( $saved ) ) {
-			$saved = get_transient( $key );
+		if ( is_array( $transient ) && ( ! is_array( $saved ) || (int) $transient['time'] > (int) $saved['time'] ) ) {
+			$saved = $transient;
 		}
 
 		/*
@@ -73,8 +77,17 @@ class LTAX_Rates {
 			return self::result( $saved, 'state', $saved['flag'] );
 		}
 
-		$waiting = (bool) get_transient( $key . '_wait' ) || self::service_is_down() || ! self::may_start_lookup();
-		$found   = $waiting ? null : self::ask( $address );
+		/*
+		 * The per-minute cap that used to sit here has gone.
+		 *
+		 * Exceeding it fell through to the base rate, so anyone who burned it -- their own
+		 * requests were enough -- was handed a discount on their own order. A cap that mis-prices
+		 * is worse than no cap. Repeat lookups of one address are still held off by the per-address
+		 * wait below, and a real outage is held off by the breaker.
+		 */
+		$waiting = (bool) get_transient( $key . '_wait' ) || self::service_is_down();
+		$outcome = $waiting ? array( 'found' => null, 'fail' => LTAX_Rules::FAIL_NONE ) : self::ask( $address );
+		$found   = $outcome['found'];
 
 		if ( $found ) {
 			$found['time'] = time();
@@ -91,7 +104,12 @@ class LTAX_Rates {
 			return self::result( $found, 'state', $found['flag'] );
 		}
 
-		if ( ! $waiting ) {
+		/*
+		 * Only a service failure counts towards the breaker. A refused address came from whoever
+		 * typed it, and three invented ones must not be able to pause lookups for every customer
+		 * and drop the store to the base rate.
+		 */
+		if ( ! $waiting && LTAX_Rules::FAIL_TRANSPORT === $outcome['fail'] ) {
 			self::note_failure();
 		}
 
@@ -140,7 +158,7 @@ class LTAX_Rates {
 	 * Ask the state's service. Sends the street, city and ZIP code, and nothing else.
 	 *
 	 * @param array $address Address.
-	 * @return array|null
+	 * @return array{found: array|null, fail: string}
 	 */
 	private static function ask( $address ) {
 		$url = add_query_arg(
@@ -161,12 +179,13 @@ class LTAX_Rates {
 			)
 		);
 
-		$found = is_wp_error( $response ) ? null : LTAX_Rules::read_reply( wp_remote_retrieve_response_code( $response ), wp_remote_retrieve_body( $response ), $address['city'], $address['postcode'] );
+		$transport = is_wp_error( $response );
+		$code      = $transport ? 0 : (int) wp_remote_retrieve_response_code( $response );
+		$found     = $transport ? null : LTAX_Rules::read_reply( $code, wp_remote_retrieve_body( $response ), $address['city'], $address['postcode'] );
+		$fail      = LTAX_Rules::classify_failure( $transport, $code, (bool) $found );
 
 		if ( ! $found ) {
-			$why = is_wp_error( $response )
-				? $response->get_error_message()
-				: 'HTTP ' . wp_remote_retrieve_response_code( $response );
+			$why = $transport ? $response->get_error_message() : 'HTTP ' . $code;
 
 			/*
 			 * A 200 that still yields nothing means the reply was rejected rather than missing --
@@ -176,16 +195,19 @@ class LTAX_Rates {
 			 *
 			 * Digits are masked and only the tail is kept, so nothing identifying is written.
 			 */
-			if ( ! is_wp_error( $response ) && 200 === (int) wp_remote_retrieve_response_code( $response ) ) {
+			if ( ! $transport && 200 === $code ) {
 				$decoded = json_decode( wp_remote_retrieve_body( $response ), true );
 				$echoed  = isset( $decoded['geocodeInfo']['formattedAddress'] ) ? (string) $decoded['geocodeInfo']['formattedAddress'] : '';
 				$why    .= ', reply rejected. Address ended: "' . preg_replace( '/\d/', '#', substr( $echoed, -20 ) ) . '"';
 			}
 
-			wc_get_logger()->warning( 'No usable rate from the state: ' . $why, array( 'source' => 'lytrod-tax' ) );
+			wc_get_logger()->warning( 'No usable rate from the state (' . $fail . '): ' . $why, array( 'source' => 'lytrod-tax' ) );
 		}
 
-		return $found;
+		return array(
+			'found' => $found,
+			'fail'  => $fail,
+		);
 	}
 
 	/**
@@ -227,27 +249,6 @@ class LTAX_Rates {
 		delete_transient( 'ltax_lookup_down' );
 	}
 
-	/**
-	 * Whether another new lookup may start this minute.
-	 *
-	 * Caps outbound traffic whoever is driving it. A visitor can reach this through
-	 * ?wc-ajax=update_order_review without logging in, and each uncached address costs a
-	 * blocking request.
-	 *
-	 * @return bool
-	 */
-	private static function may_start_lookup() {
-		$window = 'ltax_lookups_' . gmdate( 'YmdHi' );
-		$count  = (int) get_transient( $window );
-
-		if ( $count >= self::LOOKUPS_PER_MINUTE ) {
-			return false;
-		}
-
-		set_transient( $window, $count + 1, 2 * MINUTE_IN_SECONDS );
-
-		return true;
-	}
 
 	/**
 	 * Forget every saved rate. Called when the tax is switched off.

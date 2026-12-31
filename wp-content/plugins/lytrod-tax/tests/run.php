@@ -99,6 +99,20 @@ $no_city = json_encode(
 $pick = LTAX_Rules::read_reply( 200, $no_city, 'Oakland', '94612' );
 check( 'reply with no city key still returns a rate', 0.1075, is_array( $pick ) ? $pick['rate'] : null );
 
+// --- Why a lookup failed ----------------------------------------------------------------
+// The breaker must only ever react to the service being unreachable. A 200 whose address was
+// refused is attacker-chosen input: three invented addresses must not be able to pause lookups
+// for every other customer and drop the store to the base rate.
+check( 'usable reply is not a failure',        LTAX_Rules::FAIL_NONE,      LTAX_Rules::classify_failure( false, 200, true ) );
+check( 'rejected address is not the service',  LTAX_Rules::FAIL_ADDRESS,   LTAX_Rules::classify_failure( false, 200, false ) );
+check( 'bad request is the address',           LTAX_Rules::FAIL_ADDRESS,   LTAX_Rules::classify_failure( false, 400, false ) );
+check( 'not found is the address',             LTAX_Rules::FAIL_ADDRESS,   LTAX_Rules::classify_failure( false, 404, false ) );
+check( 'connection error is the service',      LTAX_Rules::FAIL_TRANSPORT, LTAX_Rules::classify_failure( true,  0,   false ) );
+check( 'no status at all is the service',      LTAX_Rules::FAIL_TRANSPORT, LTAX_Rules::classify_failure( false, 0,   false ) );
+check( 'server error is the service',          LTAX_Rules::FAIL_TRANSPORT, LTAX_Rules::classify_failure( false, 500, false ) );
+check( 'gateway timeout is the service',       LTAX_Rules::FAIL_TRANSPORT, LTAX_Rules::classify_failure( false, 504, false ) );
+check( 'rate limited is the service',          LTAX_Rules::FAIL_TRANSPORT, LTAX_Rules::classify_failure( false, 429, false ) );
+
 // --- Where an address is ---------------------------------------------------------------
 function addr( $country, $state, $street = '', $city = '', $zip = '' ) {
 	return array( 'country' => $country, 'state' => $state, 'street' => $street, 'city' => $city, 'postcode' => $zip );
