@@ -48,12 +48,33 @@ class LTAX_Settings {
 		'woocommerce_default_customer_address' => '',
 	);
 
+	/**
+	 * Set while reading a pinned option's real stored value.
+	 *
+	 * @var bool
+	 */
+	private static $reading_raw = false;
+
+	/**
+	 * Read what is actually in the database, not what the pin would answer.
+	 *
+	 * @param string $option Option name.
+	 * @return mixed
+	 */
+	public static function raw_option( $option ) {
+		self::$reading_raw = true;
+		$value             = get_option( $option );
+		self::$reading_raw = false;
+
+		return $value;
+	}
+
 	public static function init() {
 		foreach ( self::PINNED as $option => $value ) {
 			add_filter(
 				'pre_option_' . $option,
 				static function ( $current ) use ( $value ) {
-					return self::is_on() ? $value : $current;
+					return ( ! self::$reading_raw && self::is_on() ) ? $value : $current;
 				}
 			);
 
@@ -118,15 +139,24 @@ class LTAX_Settings {
 
 		update_option( self::SAVED_OPTION, $saved, false );
 
-		// Record the store's own settings before the pin starts answering for them, so `off` can
-		// put back anything that drifted.
-		$settings = array();
+		/*
+		 * Record the store's own settings, once.
+		 *
+		 * Two things went wrong here. get_option() reads through the pin above, so a second run
+		 * while already on recorded the pinned constants as "the store's own" -- and the next
+		 * `off` then wrote those into the database for good, which is the leak this snapshot
+		 * exists to prevent. And re-running `on` is normal: it is how --tax-success-plans gets
+		 * flipped. So read the real stored value, and never overwrite a snapshot that exists.
+		 */
+		if ( ! is_array( get_option( self::SAVED_SETTINGS ) ) ) {
+			$settings = array();
 
-		foreach ( array_keys( self::PINNED ) as $option ) {
-			$settings[ $option ] = get_option( $option );
+			foreach ( array_keys( self::PINNED ) as $option ) {
+				$settings[ $option ] = self::raw_option( $option );
+			}
+
+			update_option( self::SAVED_SETTINGS, $settings, false );
 		}
-
-		update_option( self::SAVED_SETTINGS, $settings, false );
 		update_option( self::SWITCH_OPTION, 'yes' );
 	}
 
