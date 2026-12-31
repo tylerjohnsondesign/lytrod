@@ -332,6 +332,12 @@ require get_template_directory() . '/inc/template-functions.php';
  */
 require get_template_directory() . '/inc/customizer.php';
 
+/**
+ * Server-side proxy for the demonstration-file listings, so the spreadsheet credentials
+ * never reach the browser.
+ */
+require get_template_directory() . '/inc/demofiles-proxy.php';
+
 
 require get_template_directory() . '/registration/index.php';
 

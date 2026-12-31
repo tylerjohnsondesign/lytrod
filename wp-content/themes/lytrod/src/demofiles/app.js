@@ -1,3 +1,47 @@
+/*
+ * Demonstration-file tables are built by interpolating spreadsheet values straight into HTML
+ * template literals and handing them to jQuery .append(), which parses strings as markup. A value
+ * containing <img src=x onerror=...> would therefore execute in the visitor's browser.
+ *
+ * There are 36 such blocks across ~30 different shapes, with values landing in text, href, src and
+ * class positions. Rather than rewrite every one, escape the payload once as it arrives: every
+ * string in the response is made inert before it reaches any template. Escaping is safe in every
+ * position used here -- an & in a filename becomes &amp;, which is what an href should contain
+ * anyway.
+ */
+function ltEscape( value ) {
+    return String( value )
+        .replace( /&/g, '&amp;' )
+        .replace( /</g, '&lt;' )
+        .replace( />/g, '&gt;' )
+        .replace( /"/g, '&quot;' )
+        .replace( /'/g, '&#39;' );
+}
+
+function ltSafe( value ) {
+    if ( typeof value === 'string' ) {
+        return ltEscape( value );
+    }
+
+    if ( Array.isArray( value ) ) {
+        return value.map( ltSafe );
+    }
+
+    if ( value && typeof value === 'object' ) {
+        var out = {};
+
+        for ( var key in value ) {
+            if ( Object.prototype.hasOwnProperty.call( value, key ) ) {
+                out[ key ] = ltSafe( value[ key ] );
+            }
+        }
+
+        return out;
+    }
+
+    return value;
+}
+
 function showPage(pageId){
   $(".main-containers").hide();
   $(pageId).show();
@@ -25,9 +69,10 @@ if(window.location.href === 'https://lytrod.com/demonstration-files/'){
 // ====================================================================================================================================================//
 $.ajax({
   method:'GET',
-  url: 'https://api.apispreadsheets.com/data/1008/?accessKey=4d7a2411cd96d7fbb53e2cc243311aa0&secretKey=4696868e1061aee437e875c16549abc8&dataFormat=column&blank=False',
+  url: '/wp-json/lytrod/v1/demofiles/1008',
  dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
   
   for(let i = 0;i<data.IAP_11x17_preset_text.length;i++){
     // ------------------------Prime------------------
@@ -115,9 +160,10 @@ $('#outputManuset_IP_11X17').append(`
 // ====================================================================================================================================================//
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/15447/?accessKey=2b17ba71ffff9c62d0faa9f519525b73&secretKey=0da0d58f7ad09258b3ea68ad4bfa87bd&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/15447',
 // dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
      // ------------------------Preset------------------
      for(let i = 0;i<data.IAV_11x17_preset_text.length;i++){
@@ -203,9 +249,10 @@ for(let i = 0;i<10;i++){
 // ====================================================================================================================================================//
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1011/?accessKey=0dfc60e502a45de8683314fa1f569924&secretKey=2bb13c545ac61f6ccd2a47ef4a0549c2&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1011',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
 for(let i = 0;i<data.IAP_12x18_preset_text.length;i++){
 
@@ -334,9 +381,10 @@ for(let i = 0;i<data.IAP_12x18_flexmode_text.length;i++){
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/15436/?accessKey=884c2b4f399a92e5d976b01b18868395&secretKey=9a7b9dbec16717796dcc00e5b3546b45&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/15436',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 //preset
 
 for(let i = 0;i<data.IAP_13x19_preset_text.length;i++){
@@ -420,9 +468,10 @@ $('.hoverVelocityManusetArchive13x19Image'+i).css('display','none')
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1021/?accessKey=76edbf35bedcf3e0dd54380573079d3e&secretKey=1cce68ab530175718c2bd79a1e032aa2&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1021',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 //preset
 
 for(let i = 0;i<data.IAV_12x18_preset_text.length;i++){
@@ -505,9 +554,10 @@ $('.hoverVelocityManusetArchive12x18Image'+i).css('display','none')
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1022/?accessKey=0e9c2d795c266f1e73921697f5d285f6&secretKey=09319c8249b47fcea873ca2614b19e6d&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1022',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 for(let i = 0;i<data.IAV_13x19_preset_text.length;i++){
 
   // ------------------------Prime------------------
@@ -588,9 +638,10 @@ $('.hoverVelocityManusetArchive13x19Image'+i).css('display','none')
 // --------------------------Vision Focus 11x17-----------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1024/?accessKey=09de579cb4480fe041371d64c233e8b3&secretKey=4949f653b565c867f77d0e591f77e5cf&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1024',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
   for(let i = 0;i<data.VF_11x17_text.length;i++){
     // ------------------------Preset------------------
@@ -630,9 +681,10 @@ for(let i = 0;i<data.VF_11x17_text.length;i++){
 // --------------------------Vision Focus 12x18-----------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1025/?accessKey=71b0e15411ad9ccae3f0169d34942f83&secretKey=a456ab9c319cd6a90fbdad035a1fc2f5&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1025',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
   for(let i = 0;i<data.VF_12x18_text.length;i++){
     // ------------------------Preset------------------
@@ -673,9 +725,10 @@ for(let i = 0;i<data.VF_12x18_text.length;i++){
 // --------------------------Vision Focus 13x19-----------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1026/?accessKey=cb533ab3128da5d4b1812763d5acb60e&secretKey=fdfd645df1e45b3a85e88848deb892bd&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1026',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
   for(let i = 0;i<data.VF_13x19_text.length;i++){
     // ------------------------Preset------------------
@@ -718,9 +771,10 @@ dataType: 'json'
 // --------------------------Nano-----------------------------------
 $.ajax({
   method:'GET',
-  url: 'https://api.apispreadsheets.com/data/i7JP8hjLlEnqsjmm/?accessKey=3f5324b8b8d96f1f801b6e378f46d836&secretKey=5e40fe39c9b5c39f3e210526ff2da6f5&dataFormat=column&blank=False',
+  url: '/wp-json/lytrod/v1/demofiles/i7JP8hjLlEnqsjmm',
   dataType: 'json'
   }).done(function(data){
+  data = ltSafe( data );
 
    
     for(let i = 0;i<data.VF_320x450_text.length;i++){
@@ -772,9 +826,10 @@ $.ajax({
 
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1027/?accessKey=22c4cbb4f28beeb15b6d116fb8d08f61&secretKey=a0e14f378cf51e8e786b6ccef2985971&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1027',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
   for(let i = 0;i<data.VRCut_11x17_text_AC.length;i++){
     // ------------------------AC------------------
@@ -873,9 +928,10 @@ $('#output_vrcut_11x17_custom').append(`
 
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1029/?accessKey=ee6e391b3dcba0fab4a0ea4b68555564&secretKey=d64734d986f53ccfba4aa1695aec61e5&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1029',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
 for(let i = 0;i<data.VRCut_12x18_text_AC.length;i++){
   // ------------------------AC------------------
@@ -968,9 +1024,10 @@ for(let i = 0;i<data.VRCut_12x18_text_custom.length;i++){
 //------------------------- VRCUT 13x19----------------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/1030/?accessKey=1cdd8036d95a11acbcd15f0fa7927e60&secretKey=46655fe23f5d41ded8ce0ad30dd86f4d&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/1030',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 for(let i = 0;i<data.VRCut_13x19_text_AC.length;i++){
   // ------------------------AC------------------
 $('#output_vrcut_13x19_AC').append(` 
@@ -1062,9 +1119,10 @@ for(let i = 0;i<data.VRCut_13x19_text_custom.length;i++){
 //------------------------- IAV_SRA3_320x450----------------------------------------
 $.ajax({
 method:'GET',
-url: 'https://api.apispreadsheets.com/data/19325/?accessKey=26879d48d19690775e576db10eb1c7ea&secretKey=70b7e5edd6347d17620119520a5bb594&dataFormat=column&blank=False',
+url: '/wp-json/lytrod/v1/demofiles/19325',
 dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
 
 
 for(let i = 0;i<data.IAV_320x450_preset_archive_text.length;i++){
@@ -1149,9 +1207,10 @@ $('#outputManuset_IAV_SRA3').append(`
 //------------------------- IAP_SRA3_320x450----------------------------------------
 $.ajax({
   method:'GET',
-  url: 'https://api.apispreadsheets.com/data/19323/?accessKey=8f87cdeba01063acdeccc71094fca024&secretKey=cfe28fe943731857f2d89047b1fc4cdd&dataFormat=column&blank=False',
+  url: '/wp-json/lytrod/v1/demofiles/19323',
   dataType: 'json'
   }).done(function(data){
+  data = ltSafe( data );
   
 
   for(let i = 0;i<data.IAP_320x450_preset_text.length;i++){
@@ -1273,9 +1332,10 @@ $.ajax({
  
  $.ajax({
   method:'GET',
-  url: 'https://api.apispreadsheets.com/data/K7zbbHTzdlnpdiWf/?accessKey=b6ddd4b1b47804b0cc47ea5066445210&secretKey=d0ca06f317c5a803259c0b29cbf9161c&dataFormat=column&blank=False',
+  url: '/wp-json/lytrod/v1/demofiles/K7zbbHTzdlnpdiWf',
   dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
   for(let i = 0;i<data.BC_85x14_text.length;i++){
       $('#output_BC_85x14').append(`
       <tr>
@@ -1291,9 +1351,10 @@ $.ajax({
 //BC_85x11_text
  $.ajax({
   method:'GET',
-  url: 'https://api.apispreadsheets.com/data/JiO4F51kkjp5Fgkc/?accessKey=9d2d1414c33292992619863e49fa3233&secretKey=98de44fbac7d2f3535667880b130d942&dataFormat=column&blank=False',
+  url: '/wp-json/lytrod/v1/demofiles/JiO4F51kkjp5Fgkc',
   dataType: 'json'
 }).done(function(data){
+  data = ltSafe( data );
   for(let i = 0;i<data.BC_85x11_text.length;i++){
       $('#output_BC_85x11').append(`
       <tr>
@@ -1317,9 +1378,10 @@ $.ajax({
 
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/1009/?accessKey=aa163696b92b10a19b10589d78ed1414&secretKey=9b8ec36f59d21f10ac40c53d63c1920e&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/1009',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   for(let i = 0;i<data.Aerocut_X_Pro_13x19.length;i++){
 //       $('#output_aero_x_pro_13x19_output').append(`
 //       <tr>
@@ -1334,9 +1396,10 @@ $.ajax({
 //-----Intellicut and Intellicut Global Aerocut X Pro 12X18----
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/15439/?accessKey=9e8a7934fa8acbd2d6fdbd563c4bb756&secretKey=55133755e2d0bafe48fe74218a644c7a&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/15439',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_Pro_12x18.length;i++){
 //       $('#output_aero_x_pro_12x18_output').append(`
@@ -1353,9 +1416,10 @@ $.ajax({
 //-----Intellicut and Intellicut Global Aerocut X Pro 11X17----
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/15443/?accessKey=85a0412b4fa947b345f594003bcc96d6&secretKey=5b3b2cb8f7c05294f5ace8aaa8aa8c02&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/15443',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_Pro_11x17.length;i++){
 //       $('#output_aero_x_pro_11x17_output').append(`
@@ -1373,9 +1437,10 @@ $.ajax({
 //-----Intellicut and Intellicut Global Aerocut X  11X17----
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/15444/?accessKey=fe8e2ac3c96fca2414c56fa0f8e4148d&secretKey=88d428cc6185f573f858653f05644cc3&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/15444',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_11x17.length;i++){
 //       $('#output_aero_x_11x17_output').append(`
@@ -1394,9 +1459,10 @@ $.ajax({
 
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/15445/?accessKey=a6d621c924528f3647126d91262e35b7&secretKey=460ff4abc1ac4dca141bf63198ceaf7b&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/15445',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_12x18.length;i++){
 //       $('#output_aero_x_12x18_output').append(`
@@ -1413,9 +1479,10 @@ $.ajax({
 // //-----Intellicut and Intellicut Global Aerocut X  11X17----
 // $.ajax({
 //   method:'GET',
-//   url: 'https://api.apispreadsheets.com/data/15446/?accessKey=baef5b1a1574597ea56d3f760320fa62&secretKey=243efb9b6587b7e663f4cfe728beba81&dataFormat=column&blank=False',
+//   url: '/wp-json/lytrod/v1/demofiles/15446',
 //   dataType: 'json'
 // }).done(function(data){
+  data = ltSafe( data );
 //   console.log(data)
 //   for(let i = 0;i<data.Aerocut_X_13x19.length;i++){
 //       $('#output_aero_x_13x19_output').append(`
