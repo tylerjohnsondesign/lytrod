@@ -634,6 +634,13 @@ class LTAX_Rates {
 		 */
 		update_option( self::GENERATION, self::generation() + 1, true );
 
+		/*
+		 * Forget the breaker too. Its slots and its probe are permanent rows, so without this a
+		 * pause outlived switching tax off and came back with it, and `off` left rows behind that
+		 * nothing ever removed.
+		 */
+		self::note_success();
+
 		$patterns = array( '_transient_ltax_rate\_%', '_transient_timeout_ltax_rate\_%' );
 
 		if ( $include_saved ) {

@@ -454,5 +454,25 @@ LTAX_Rates::purge( true );
 check( 'a full purge removes the durable rate', false, array_key_exists( $durable, WP_Stub::$options ) );
 check( 'and keeps the generation that keys the next ones', true, array_key_exists( 'ltax_rates_generation', WP_Stub::$options ) );
 
+// Switching tax off must not leave breaker state behind: those are permanent rows, so a pause
+// would outlive the switch and come back on with it.
+WP_Stub::reset();
+WP_Stub::$replies = array( new WP_Error( 'down', 'timed out' ) );
+
+for ( $i = 1; $i <= 6; $i++ ) {
+	LTAX_Rates::for_address( ca_addr( $i . ' Gone St' ), false );
+}
+
+check( 'the pause is on before the purge', true, (bool) get_transient( 'ltax_lookup_down' ) );
+LTAX_Rates::purge( false );
+$left = array_filter(
+	array_keys( WP_Stub::$options ),
+	static function ( $name ) {
+		return 0 === strpos( $name, 'ltax_lookup_' );
+	}
+);
+check( 'a purge forgets the breaker as well', array(), array_values( $left ) );
+check( 'and lifts the pause with it', false, get_transient( 'ltax_lookup_down' ) );
+
 echo "$passed passed, $failed failed\n";
 exit( $failed ? 1 : 0 );
