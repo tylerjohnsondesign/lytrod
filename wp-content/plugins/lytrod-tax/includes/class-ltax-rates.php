@@ -64,10 +64,10 @@ class LTAX_Rates {
 		 * quarter shadowed a fresh one written by the checkout path, so every returning customer
 		 * started a blocking lookup on each checkout keystroke.
 		 */
-		$saved     = get_option( $key );
+		$saved     = LTAX_Rules::is_usable_rate( get_option( $key ) ) ? get_option( $key ) : null;
 		$transient = get_transient( $key );
 
-		if ( is_array( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
+		if ( LTAX_Rules::is_usable_rate( $transient ) && self::saved_time( $transient ) > self::saved_time( $saved ) ) {
 			$saved = $transient;
 		}
 
@@ -82,6 +82,20 @@ class LTAX_Rates {
 		$saved_time = self::saved_time( $saved );
 
 		if ( LTAX_Rules::is_fresh( $saved_time, self::quarter_start(), time(), self::FRESH_FOR ) ) {
+			/*
+			 * Keep a durable copy when this is the call that puts a rate on an order.
+			 *
+			 * tax_order() runs calculate_totals() first, which reaches filter_rates() and writes a
+			 * transient; record()'s persisting call then arrives milliseconds later, finds that
+			 * transient fresh and returned here. Without this line the option row was never
+			 * written at all -- so the "last known rate for this address" that a renewal falls
+			 * back on when the state cannot be reached did not exist, and every such renewal got
+			 * the statewide base rate instead.
+			 */
+			if ( $persist ) {
+				self::remember( $key, $saved );
+			}
+
 			return self::result( $saved, 'state', $saved['flag'] );
 		}
 
@@ -102,7 +116,7 @@ class LTAX_Rates {
 			$found['time'] = time();
 
 			if ( $persist ) {
-				update_option( $key, $found, false );
+				self::remember( $key, $found );
 			} else {
 				// Expires on its own, so an unbounded number of addresses cannot fill wp_options.
 				set_transient( $key, $found, max( MINUTE_IN_SECONDS, min( self::FRESH_FOR, self::quarter_start() + ( 92 * DAY_IN_SECONDS ) - time() ) ) );
@@ -134,7 +148,7 @@ class LTAX_Rates {
 			set_transient( $key . '_wait', 1, self::RETRY_AFTER );
 		}
 
-		if ( ! is_array( $saved ) ) {
+		if ( ! LTAX_Rules::is_usable_rate( $saved ) ) {
 			return self::base( $limited ? 'rate_limited' : 'lookup_failed' );
 		}
 
@@ -274,6 +288,23 @@ class LTAX_Rates {
 		set_transient( $bucket, $count + 1, 2 * MINUTE_IN_SECONDS );
 
 		return true;
+	}
+
+	/**
+	 * Keep a rate for this address beyond the life of a transient.
+	 *
+	 * Only ever moves forward: an older rate never overwrites a newer one.
+	 *
+	 * @param string $key   Address key.
+	 * @param array  $found Rate to keep.
+	 * @return void
+	 */
+	private static function remember( $key, $found ) {
+		if ( self::saved_time( $found ) <= self::saved_time( get_option( $key ) ) ) {
+			return;
+		}
+
+		update_option( $key, $found, false );
 	}
 
 	/**

@@ -22,6 +22,31 @@ class LTAX_Rules {
 	const MAX_RATE = 0.15;
 
 	/**
+	 * Whether a stored rate is complete enough to charge somebody.
+	 *
+	 * A row carrying only a timestamp passed the freshness check and was handed straight back, so
+	 * the caller read a missing `rate` as null and charged nothing -- recorded as a clean state
+	 * lookup with no flag, which kept it out of the flagged-orders filter. Anything not fully
+	 * formed counts as not being there at all, and the address is looked up again.
+	 *
+	 * @param mixed $saved A stored rate, or anything else.
+	 * @return bool
+	 */
+	public static function is_usable_rate( $saved ) {
+		if ( ! is_array( $saved ) ) {
+			return false;
+		}
+
+		foreach ( array( 'rate', 'area', 'tac', 'flag', 'time' ) as $field ) {
+			if ( ! array_key_exists( $field, $saved ) ) {
+				return false;
+			}
+		}
+
+		return is_numeric( $saved['rate'] ) && is_numeric( $saved['time'] );
+	}
+
+	/**
 	 * Whether a run of failures is the service's fault rather than one visitor's.
 	 *
 	 * The answer turns on how many *sources* are failing, not how many attempts or how many

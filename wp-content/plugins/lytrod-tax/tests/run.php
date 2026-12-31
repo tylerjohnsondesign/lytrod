@@ -99,6 +99,20 @@ $no_city = json_encode(
 $pick = LTAX_Rules::read_reply( 200, $no_city, 'Oakland', '94612' );
 check( 'reply with no city key still returns a rate', 0.1075, is_array( $pick ) ? $pick['rate'] : null );
 
+// --- Is a stored rate usable at all? ----------------------------------------------------
+// A row with a timestamp but nothing else used to pass the freshness check and come back with a
+// null rate -- no tax charged, recorded as a clean state lookup, and invisible to the
+// flagged-orders filter. Anything not fully formed has to count as not there.
+$good = array( 'rate' => 0.1075, 'area' => 'Oakland', 'tac' => '01060', 'flag' => '', 'time' => 1767000000 );
+check( 'a complete row is usable',        true,  LTAX_Rules::is_usable_rate( $good ) );
+check( 'timestamp only is not',           false, LTAX_Rules::is_usable_rate( array( 'time' => 1767000000 ) ) );
+check( 'missing rate is not',             false, LTAX_Rules::is_usable_rate( array_diff_key( $good, array( 'rate' => 1 ) ) ) );
+check( 'missing flag is not',             false, LTAX_Rules::is_usable_rate( array_diff_key( $good, array( 'flag' => 1 ) ) ) );
+check( 'missing time is not',             false, LTAX_Rules::is_usable_rate( array_diff_key( $good, array( 'time' => 1 ) ) ) );
+check( 'a non-numeric rate is not',       false, LTAX_Rules::is_usable_rate( array_merge( $good, array( 'rate' => 'ten' ) ) ) );
+check( 'a null rate is not',              false, LTAX_Rules::is_usable_rate( array_merge( $good, array( 'rate' => null ) ) ) );
+check( 'a string is not',                 false, LTAX_Rules::is_usable_rate( 'garbage' ) );
+
 // --- When should the breaker trip? ------------------------------------------------------
 // One visitor hammering invented addresses produces transport failures too, once our own volume
 // makes the service throttle or slow -- and that visitor can use as many addresses as they like.
