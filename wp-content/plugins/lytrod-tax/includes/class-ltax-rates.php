@@ -71,9 +71,8 @@ class LTAX_Rates {
 		 * same quarter, and not older than FRESH_FOR.
 		 */
 		$saved_time = is_array( $saved ) ? (int) $saved['time'] : 0;
-		$fresh      = $saved_time >= self::quarter_start() && $saved_time > time() - self::FRESH_FOR;
 
-		if ( $fresh ) {
+		if ( LTAX_Rules::is_fresh( $saved_time, self::quarter_start(), time(), self::FRESH_FOR ) ) {
 			return self::result( $saved, 'state', $saved['flag'] );
 		}
 

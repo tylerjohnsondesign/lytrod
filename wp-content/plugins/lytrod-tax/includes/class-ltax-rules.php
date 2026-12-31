@@ -22,6 +22,30 @@ class LTAX_Rules {
 	const MAX_RATE = 0.15;
 
 	/**
+	 * Whether a saved rate can still be used.
+	 *
+	 * Two conditions, and both have to hold. District rates change on 1 January, 1 April,
+	 * 1 July and 1 October, so a rate from a previous quarter is wrong however recently it was
+	 * written -- that is the condition that matters. The age limit is a second, looser guard for
+	 * a rate saved early in a long quarter.
+	 *
+	 * @param int $saved_time    When the rate was written.
+	 * @param int $quarter_start Start of the current quarter.
+	 * @param int $now           Now.
+	 * @param int $max_age       Longest a rate is trusted inside its own quarter, in seconds.
+	 * @return bool
+	 */
+	public static function is_fresh( $saved_time, $quarter_start, $now, $max_age ) {
+		$saved_time = (int) $saved_time;
+
+		if ( $saved_time <= 0 ) {
+			return false;
+		}
+
+		return $saved_time >= (int) $quarter_start && $saved_time > (int) $now - (int) $max_age;
+	}
+
+	/**
 	 * A lookup that worked.
 	 */
 	const FAIL_NONE = '';

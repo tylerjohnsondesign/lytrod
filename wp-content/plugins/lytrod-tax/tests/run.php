@@ -99,6 +99,34 @@ $no_city = json_encode(
 $pick = LTAX_Rules::read_reply( 200, $no_city, 'Oakland', '94612' );
 check( 'reply with no city key still returns a rate', 0.1075, is_array( $pick ) ? $pick['rate'] : null );
 
+// --- A reply the state actually sent ----------------------------------------------------
+// Recorded 2026-12-31 from GetRateByAddress for 450 N St, Sacramento 95814 (a public building).
+// Every other fixture here is hand-written, so this is the only check that the parser matches
+// reality rather than an assumption about it. Note the real `tac` is twelve digits, and
+// formattedAddress reads "450 N St, Sacramento, CA 95814".
+$real = file_get_contents( __DIR__ . '/fixtures/cdtfa-sacramento-95814.json' );
+
+check(
+	'the real reply parses',
+	array( 'rate' => 0.0875, 'area' => 'Sacramento', 'tac' => '340607050000', 'flag' => '' ),
+	LTAX_Rules::read_reply( 200, $real, 'Sacramento', '95814' )
+);
+check( 'the real reply is refused for another ZIP', null, LTAX_Rules::read_reply( 200, $real, 'Sacramento', '94612' ) );
+check( 'the real reply survives a ZIP+4', array( 'rate' => 0.0875, 'area' => 'Sacramento', 'tac' => '340607050000', 'flag' => '' ), LTAX_Rules::read_reply( 200, $real, 'Sacramento', '95814-2341' ) );
+
+// --- Is a saved rate still good? --------------------------------------------------------
+// District rates change on the quarter, so a rate from last quarter must not be reused however
+// recently it was written.
+$q = mktime( 0, 0, 0, 10, 1, 2026 );   // 1 October 2026
+$now = mktime( 12, 0, 0, 12, 31, 2026 );
+$month = 30 * 86400;
+
+check( 'saved this quarter, recent',            true,  LTAX_Rules::is_fresh( $now - 86400, $q, $now, $month ) );
+check( 'saved this quarter but too old',        false, LTAX_Rules::is_fresh( $q, $q, $now, $month ) );
+check( 'saved one second before the quarter',   false, LTAX_Rules::is_fresh( $q - 1, $q, $now, $month ) );
+check( 'saved exactly at the quarter start',    false, LTAX_Rules::is_fresh( $q, $q, $now, $month ) );
+check( 'never saved',                           false, LTAX_Rules::is_fresh( 0, $q, $now, $month ) );
+
 // --- Why a lookup failed ----------------------------------------------------------------
 // The breaker must only ever react to the service being unreachable. A 200 whose address was
 // refused is attacker-chosen input: three invented addresses must not be able to pause lookups
