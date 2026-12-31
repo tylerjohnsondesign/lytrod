@@ -156,9 +156,27 @@ class LTAX_Checkout {
 	 * @param WC_Order $order    Order.
 	 */
 	public static function record_tax( $order_id, $posted, $order ) {
-		if ( LTAX_Settings::is_on() ) {
-			LTAX_Calculator::record( $order );
-			$order->save();
+		if ( ! LTAX_Settings::is_on() ) {
+			return;
 		}
+
+		LTAX_Calculator::record( $order );
+
+		/*
+		 * No order leaves checkout on the statewide base rate without the state having been asked
+		 * about this address at this moment.
+		 *
+		 * The base rate is lower than almost every real California rate, so anything that can
+		 * manufacture a failed lookup is a discount -- and a lookup can be skipped for ordinary
+		 * reasons, after one refused address or during a pause. Asking once more here takes the
+		 * payoff away without putting a cap anywhere, and this runs before the gateway is called,
+		 * so the customer is charged what the order says.
+		 */
+		if ( 'base' === $order->get_meta( '_ltax_source' ) && LTAX_Rates::refresh( LTAX_Calculator::address_of( $order ) ) ) {
+			LTAX_Calculator::tax_order( $order );
+			return;
+		}
+
+		$order->save();
 	}
 }
