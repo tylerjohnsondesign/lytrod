@@ -117,10 +117,6 @@ class LTAX_Notices {
 	 * @return string Reason, or '' when mail is deliverable.
 	 */
 	public static function mail_is_blocked() {
-		if ( has_filter( 'pre_wp_mail' ) ) {
-			return __( 'a plugin is short-circuiting wp_mail() via pre_wp_mail', 'lytrod-tax' );
-		}
-
 		try {
 			$declared = wp_normalize_path( ( new ReflectionFunction( 'wp_mail' ) )->getFileName() );
 		} catch ( ReflectionException $e ) {
@@ -136,15 +132,40 @@ class LTAX_Notices {
 	}
 
 	/**
+	 * Whether something is intercepting wp_mail() without replacing it.
+	 *
+	 * Not the same as being unable to send: plenty of mailers hook pre_wp_mail precisely in order
+	 * to deliver. It is worth saying out loud before a bulk send, but refusing outright would
+	 * block a site whose mail works fine.
+	 *
+	 * @return bool
+	 */
+	public static function mail_is_intercepted() {
+		return (bool) has_filter( 'pre_wp_mail' );
+	}
+
+	/**
 	 * Forget that a notice was sent, so it can be sent again.
 	 *
 	 * Needed because a run against a site that could not actually send would otherwise leave
 	 * customers permanently marked, with no way back except editing user meta by hand.
 	 *
-	 * @param string $type tax or address.
+	 * @param string $type        tax or address.
+	 * @param int    $customer_id Limit to one customer, or 0 for everybody.
 	 * @return int Number of customers cleared.
 	 */
-	public static function clear_markers( $type ) {
+	public static function clear_markers( $type, $customer_id = 0 ) {
+		$customer_id = (int) $customer_id;
+
+		if ( $customer_id > 0 ) {
+			// One customer. Only report a clear if there was actually something to clear.
+			$had = '' !== (string) get_user_meta( $customer_id, self::marker( $type ), true );
+
+			delete_user_meta( $customer_id, self::marker( $type ) );
+
+			return $had ? 1 : 0;
+		}
+
 		$users = get_users(
 			array(
 				'meta_key' => self::marker( $type ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key

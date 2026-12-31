@@ -80,19 +80,28 @@ class LTAX_CLI {
 	 *
 	 * [--clear-markers]
 	 * : Forget who has already had this notice, so it can be sent again. Sends nothing.
+	 *   Honours --customer.
+	 *
+	 * [--yes]
+	 * : Skip the confirmation shown when something is intercepting wp_mail().
 	 */
 	public function notice( $args, $assoc_args ) {
-		$type       = $args[0];
-		$recipients = LTAX_Notices::recipients( $type );
+		$type     = $args[0];
+		$customer = isset( $assoc_args['customer'] ) ? (int) $assoc_args['customer'] : 0;
 
-		if ( isset( $assoc_args['customer'] ) ) {
-			$recipients = array_intersect_key( $recipients, array( (int) $assoc_args['customer'] => 1 ) );
-		}
-
+		// Before recipients(), which is a query over every active subscription and is not needed
+		// here -- and honouring --customer, which this branch used to ignore while reporting a
+		// count taken from clearing everybody.
 		if ( ! empty( $assoc_args['clear-markers'] ) ) {
-			$cleared = LTAX_Notices::clear_markers( $type );
+			$cleared = LTAX_Notices::clear_markers( $type, $customer );
 			WP_CLI::success( sprintf( '%d customer(s) can receive the %s notice again.', $cleared, $type ) );
 			return;
+		}
+
+		$recipients = LTAX_Notices::recipients( $type );
+
+		if ( $customer ) {
+			$recipients = array_intersect_key( $recipients, array( $customer => 1 ) );
 		}
 
 		if ( empty( $assoc_args['send'] ) ) {
@@ -113,6 +122,13 @@ class LTAX_CLI {
 
 		if ( '' !== $blocked ) {
 			WP_CLI::error( sprintf( 'This site cannot send mail: %s. Nothing was sent and nobody was marked.', $blocked ) );
+		}
+
+		// An interception is not the same as a blockage -- most SMTP plugins hook pre_wp_mail to
+		// deliver. Say so, and let the operator confirm rather than refusing a working site.
+		if ( LTAX_Notices::mail_is_intercepted() && empty( $assoc_args['yes'] ) ) {
+			WP_CLI::warning( 'Something is intercepting wp_mail() via pre_wp_mail. That is normal for an SMTP plugin, but confirm mail is really going out.' );
+			WP_CLI::confirm( sprintf( 'Send the %s notice to %d customer(s)?', $type, count( $recipients ) ), $assoc_args );
 		}
 
 		$sent = 0;
